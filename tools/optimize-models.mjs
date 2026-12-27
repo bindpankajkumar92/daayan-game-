@@ -297,6 +297,17 @@ const PLAN = {
   'key.glb': { out: 'key-iron.glb', ratio: 0.35, error: 0.01 },
   // Padlock for the main gate's three locks. Replaces the procedural plate + brass bolt + hasp.
   'lock_and_key02.glb': { out: 'lock-and-key.glb', ratio: 0.5, error: 0.005 },
+  // The clue props. All three are tiny single-mesh models, so nothing to simplify; pass A shrinks the maps.
+  // Father's Key: Sketchfab "Old Key" by Autonarch (CC-BY), rolled flat in Blender so the shaft lies on a shelf.
+  'key_old_sketchfab.glb': { out: 'key-old.glb' },
+  // The scrap with the hidden door's coordinates: Sketchfab "Post it notes" by sousinho (CC-BY), one sheet,
+  // with X/Y/Z written onto its atlas. See scratch/props/build-props.mjs.
+  'note_coords_postit.glb': { out: 'note-coords.glb' },
+  // The father's handwritten note, 2048 maps cut to 1024.
+  'note_father.glb': { out: 'note-father.glb' },
+  // The digital lock beside the ritual screen: Sketchfab "CC0 - Keypad Door Lock" by plaggy (CC-BY), 1986
+  // faces, 4096 maps cut to 1024 in Blender-side prep (scratch/props/build-lock.mjs). Keys face +z.
+  'keypad_wall.glb': { out: 'keypad-wall.glb' },
 };
 
 /** Triangles across every primitive, so the reduction is reported rather than assumed. */

@@ -558,21 +558,18 @@ export const UPPER_PATCH = {
 };
 
 /**
- * Where the player wakes: on the bedroom's imported bed, near its foot and clear of the curled cat. The
- * y here is the measured mattress (0.47 m) plus the standing eye height; HouseScene replaces it with the
- * model's exact fitted value as soon as bed.glb lands.
+ * Where the player wakes: the middle of the store room off the back corridor (STORE, x 3..9, z 12.2..17.2),
+ * standing on the floor with the cabinet and the old bed against the east wall to their right and the
+ * doorway (x 6, z 12.2) straight ahead. y is the standing eye height.
  *
- * x and z follow that bed. It stood against the west wall at -8.26 while HouseProps also built a
- * procedural bed in the middle of the room; the procedural one is gone, the imported one took its place,
- * and it has since been turned length-along-x back against the west wall (ModelProps' bed row). Its foot
- * end is the +x end at -6.75, so the spawn sits at x -7.0 — a quarter metre in from the foot edge — on
- * the bed's centre line at z 9.0. Everything tuned against the old (-6.2, 8.05) moves with it.
+ * The HUD's X Y Z readout counts from this spot (0 0 0), so the almirah note's coordinates depend on it:
+ * the hidden door's absolute spot is (20, 0), which reads X 14, Z -15 from here. Move this and
+ * HIDDEN_DOOR_COORDS in Clues.ts must move with it, and so must the numbers drawn on the post-it
+ * (scratch/props/build-props.mjs, note_atlas.py).
  *
- * yaw -0.30 points straight at the bedroom door from the new spot — the door is south-east of the bed
- * now, and atan2 of its offset is -0.30 — so the first frame immediately shows a way out of the room
- * rather than the headboard.
+ * yaw 0 looks along -z, at the doorway. The first frame shows a way out, not a wall.
  */
-export const SPAWN = { x: -7.0, y: 1.7, z: 9.0, yaw: -0.3 };
+export const SPAWN = { x: 6.0, y: 1.7, z: 15.0, yaw: 0 };
 
 // --- Stairs ---
 /** Top landing, flat, just outside the cellar door. */

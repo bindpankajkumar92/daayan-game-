@@ -54,8 +54,10 @@ const CHECKS = [
   // The consequence of a catch, and that a respawn leaves her able to hunt again: the two things the
   // `game:caught` wiring has to get right, in either direction.
   ['caught', 'caught-check.ts'],
+  ['under-bed', 'under-bed-check.ts'],
   // The catch cutscene: the clip must bind to the shipped rig before its timing is worth testing.
   ['kill-clip', 'kill-clip-check.mjs'],
+  ['bed-kill-clip', 'bed-kill-clip-check.mjs'],
   ['kill', 'kill-check.ts'],
   ['coffin-burn', 'coffin-burn-check.ts'],
   // Scene-content regressions found in play: the ritual coffin must not auto-open, and its screen
@@ -63,6 +65,11 @@ const CHECKS = [
   ['ritual-cleanup', 'ritual-cleanup-check.ts'],
   ['ritual-doors', 'ritual-doors-check.ts'],
   ['wall-props', 'wall-props-check.ts'],
+  // She must not pass through walls or shut doors: the hall's wall backing is in her grid, and a step
+  // of any length stops at a collider.
+  ['wall-leak', 'wall-leak-check.ts'],
+  // A half-open door is a wall where the leaf stands and an opening where it does not.
+  ['ajar-door', 'ajar-door-check.ts'],
   // The upper flat's imported shell takes the wall texture at install, before the scan has loaded;
   // this pins the in-place adoption that keeps those walls off the procedural canvas.
   ['upper-shell-walls', 'upper-shell-walls-check.ts'],

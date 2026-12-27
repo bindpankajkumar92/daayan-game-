@@ -18,6 +18,7 @@
  */
 
 import { Box3, Group, Vector3, type Object3D } from 'three';
+import { markDoorPiece, type NpcDoor } from '@/game/DoorPieces';
 import { UPPER, UPPER_DOOR, UP_Y } from '@/world/HouseRooms';
 import type { AABB, FPController } from '@/player/FPController';
 import type { InteractionSystem } from '@/game/Interaction';
@@ -53,7 +54,7 @@ export interface UpperDoorDeps {
  * hook, which is the first moment the fit's scale and yaw are on the root and the world transform
  * means anything.
  */
-export function armUpperDoor(root: Object3D, deps: UpperDoorDeps): void {
+export function armUpperDoor(root: Object3D, deps: UpperDoorDeps): NpcDoor | null {
   const leaf: Object3D[] = [];
   root.traverse((o) => {
     if (o !== root && LEAF_PARTS.some((p) => o.name.toLowerCase().includes(p))) leaf.push(o);
@@ -62,7 +63,7 @@ export function armUpperDoor(root: Object3D, deps: UpperDoorDeps): void {
     // The frame alone is still a door in a wall; what is lost is the swing, so say so and leave the
     // blocker off rather than sealing the storey shut behind an object that cannot move.
     deps.onError(new Error(`no leaf mesh matching ${LEAF_PARTS.join('/')}`), 'upper-door:leaf');
-    return;
+    return null;
   }
 
   root.updateWorldMatrix(true, true);
@@ -82,7 +83,7 @@ export function armUpperDoor(root: Object3D, deps: UpperDoorDeps): void {
 
   // One box across the opening, held by reference. The gate does the same thing for the same reason:
   // a swinging leaf has no collider of its own, and splicing the controller's array is worse.
-  const block = aabbOf(UPPER.x0, UP_Y, UPPER_DOOR.z, 0.14, UPPER_DOOR.half, UPPER_DOOR.top);
+  const block = markDoorPiece(aabbOf(UPPER.x0, UP_Y, UPPER_DOOR.z, 0.14, UPPER_DOOR.half, UPPER_DOOR.top), 'block');
   deps.aabbs.push(block);
 
   // The leaf's own keep-out, over the leaf parts only: the frame stays out of it, because a keep-out
@@ -128,32 +129,43 @@ export function armUpperDoor(root: Object3D, deps: UpperDoorDeps): void {
     });
   };
 
+  /**
+   * Swing the door open. Shared by the player's hand and by Daayan, who opens it the same way when her
+   * route runs through it — `announce` is the player's toast, which she does not get.
+   */
+  const openDoor = (announce: boolean): void => {
+    if (busy || open) return;
+    busy = true;
+    open = true;
+    // Dropped below the world rather than removed: FPController ignores boxes that end under the
+    // player's feet, and the array is shared.
+    block.minY = -60;
+    block.maxY = -59.8;
+    deps.tween(OPEN_TIME, (k) => {
+      pivot.rotation.y = shut + k * OPEN_ANGLE;
+      const landed = follow();
+      if (k >= 1) {
+        busy = false;
+        if (!landed) settle();
+      }
+    });
+    if (announce) deps.toast('The door gives, and the flat exhales.');
+  };
+
   deps.interact.add({
     id: 'upper.door',
     pos: new Vector3(UPPER.x0, UP_Y + 1.2, UPPER_DOOR.z),
     reach: 2.2,
+    radius: 0.9,
     label: () => (busy ? null : open ? 'Close the door' : 'Open the door'),
     onUse: () => {
       if (busy) return;
-      busy = true;
-      open = !open;
-
-      if (open) {
-        // Dropped below the world rather than removed: FPController ignores boxes that end under the
-        // player's feet, and the array is shared.
-        block.minY = -60;
-        block.maxY = -59.8;
-        deps.tween(OPEN_TIME, (k) => {
-          pivot.rotation.y = shut + k * OPEN_ANGLE;
-          const landed = follow();
-          if (k >= 1) {
-            busy = false;
-            if (!landed) settle();
-          }
-        });
-        deps.toast('The door gives, and the flat exhales.');
+      if (!open) {
+        openDoor(true);
         return;
       }
+      busy = true;
+      open = false;
 
       // Closing. The blocker goes back only once the leaf has finished travelling, because until then
       // the doorway is still the thing the player is walking through.
@@ -169,4 +181,6 @@ export function armUpperDoor(root: Object3D, deps: UpperDoorDeps): void {
       deps.toast('You pull the door shut behind you.');
     },
   });
+
+  return { block, open: () => openDoor(false) };
 }

@@ -246,6 +246,15 @@ function findRisers(slabs: Slab[]): Riser[] {
 export interface BuiltHouse {
   group: Group;
   aabbs: AABB[];
+  /**
+   * The colliders of every `modelCollision` run: the sealed backing behind an imported wall facing.
+   *
+   * Not in `aabbs`, because the player collides with the facing's own model-derived boxes instead and
+   * those arrive a few frames after start. Daayan cannot wait for them: her nav grid is baked once, in
+   * her constructor, so without these the hall's four walls are holes in it and she paths, sees and
+   * hears straight through them. She is handed these and the player is not.
+   */
+  structural: AABB[];
   floors: FloorRect[];
   /** Shared materials, exposed so props can reuse them instead of allocating more. */
   mats: {
@@ -632,6 +641,7 @@ export function buildHouse(anisotropy: number): BuiltHouse {
   const group = new Group();
   group.name = 'house';
   const aabbs: AABB[] = [];
+  const structural: AABB[] = [];
   /** Filled as the horizontal planes are drawn, read once at the end by the riser pass. */
   const slabs: Slab[] = [];
 
@@ -667,6 +677,9 @@ export function buildHouse(anisotropy: number): BuiltHouse {
         // A draw-only run is the inverse of the one above: the wall is there to be looked at, and its
         // collider is a separate `collideOnly` run. See `WallRun`.
         if (run.modelCollision !== true && run.drawOnly !== true) aabbs.push(boxToAabb(b));
+        // The other half of that rule: a model-collision run is the one wall that is drawn and has no
+        // collider here, so it is kept apart for the AI. See `BuiltHouse.structural`.
+        else if (run.modelCollision === true) structural.push(boxToAabb(b));
       }
     }
     // No collider and no `slabs` entry: nobody can reach a roof, and the riser pass is for slots a room
@@ -832,5 +845,5 @@ export function buildHouse(anisotropy: number): BuiltHouse {
     disposables.length = 0;
   };
 
-  return { group, aabbs, floors: houseFloors(), mats, dispose };
+  return { group, aabbs, structural, floors: houseFloors(), mats, dispose };
 }

@@ -26,7 +26,7 @@
  * over it, the breaker panel and the diagram beside it — live in PLACE so they cannot drift apart.
  */
 
-import { BoxGeometry, CylinderGeometry, Group, Mesh, Vector3, type BufferGeometry } from 'three';
+import { BoxGeometry, Group, Vector3, type BufferGeometry } from 'three';
 import { Batch } from './Batch';
 import { SHADOW_LIFT, shadowQuad } from './ContactShadow';
 import { aabbOf, type FixtureMats } from './Fixtures';
@@ -81,15 +81,6 @@ export interface HouseProps {
   aabbs: AABB[];
   /** Where each readable thing is, keyed by its id in CLUES. */
   anchors: Record<string, Vector3>;
-  /**
-   * The hidden room's gate key, as its own group so the pick-up can hide it.
-   *
-   * Not batched with the rest of the dressing, and that is the whole reason it is returned
-   * separately: `Batch` merges every prop sharing a material into one mesh and says so in its own
-   * header — "a batched prop cannot move". A key taken out of a wardrobe has to disappear, so it
-   * is built from its own meshes parented to this group and nothing else.
-   */
-  hiddenKey: Group;
   /** Merged buffers, for the scene's dispose path. */
   geos: BufferGeometry[];
 }
@@ -106,8 +97,6 @@ type Ctx = {
   m: FixtureMats;
   aabbs: AABB[];
   at: Record<string, Vector3>;
-  /** Group for props that must stay individually hideable — see `HouseProps.hiddenKey`. */
-  key: Group;
 };
 
 // --- Hall ------------------------------------------------------------------------------------
@@ -291,41 +280,12 @@ function bedroom({ b, m, at }: Ctx): void {
  * Clues.ts's `sub` lines for all three were reworded to match, because those strings are read to the
  * player as where the thing was found and a stale one is a lie about the room they are standing in.
  */
-function living({ b, m, at }: Ctx): void {
+function living({ at }: Ctx): void {
   // Retained for the user's later manual puzzle rewrite; only the four wall meshes are removed here.
   at['living.mantel'] = new Vector3(8.55, 1.5, 6.0);
 
-  /*
-   * The ledger, now open on table.glb rather than on a table of its own.
-   *
-   * Those numbers are read off that row and its neighbour rather than guessed at, because this is the
-   * one place in this file that stands something on a piece of imported geometry: table.glb is fitted to
-   * height 0.75 at (7.6, 5.4), which measures out as a 0.75 x 0.65 m top at y 0.689, and plate-ceramic
-   * already occupies x 7.352 .. 7.608 / z 5.17 .. 5.43 of it. At (7.79, 5.56) with a 10-degree skew the
-   * board's rotated footprint is x 7.618 .. 7.962 / z 5.415 .. 5.705 — inside the top on both axes, and
-   * 1 cm clear of the plate in x. Retuning that row's `height` moves the top and would strand this; the
-   * comment on the row says as much for the plate, and it now holds for two things.
-   */
-  b.box(m.door, 0.32, 0.045, 0.26, 7.79, 0.7115, 5.56, 0.1);
-  sheet(b, m, 7.79, 0.738, 5.56, 0.3, 0.24, 'flat', 0.1);
-  at['living.ledger'] = new Vector3(7.79, 0.8, 5.56);
-
-  /*
-   * The shopping list, pinned to the north wall instead of weighted down with a cup, at the same eye
-   * height as the hall notice and pinned the same way. z 10.02 for the same reason the frames are at
-   * 8.825: the facing on this wall fronts at 10.04, and `sheet` builds 8 mm of paper, so a sheet centred
-   * here spans 10.016..10.024 and clears the facing by 1.6 cm. The pin's 2 cm cube at 10.0 then stands
-   * clear of the paper's own front face as well, which is what makes it read as pinning it rather than as
-   * a stud in the wall beside it.
-   *
-   * x 2.0 is where the dining table's copy of it was, and it is 0.9 m west of the window's west jamb at
-   * 2.9 — so it is still the west end of the room, and it is beside the window, which is where a list of
-   * things to buy actually gets pinned. The anchor stands 0.26 m into the room, the offset hall.notice
-   * uses, and the north wall's standable band reaches z 9.78, so the player can put their face on it.
-   */
-  sheet(b, m, 2.0, 1.45, 10.02, 0.26, 0.32, 'z');
-  b.box(m.iron, 0.02, 0.02, 0.02, 2.0, 1.62, 10.0);
-  at['living.list'] = new Vector3(2.0, 1.45, 9.76);
+  // REMOVED at the user's request: the ledger lying on table.glb and the shopping list pinned beside the
+  // window. Both props, both anchors and both clues are gone; with no anchor published HouseScene skips them.
 
   /*
    * No rug. It went with the hall's and the hallway's runners, all three on the same request, and it is
@@ -507,7 +467,7 @@ function ritual({ b, m, at }: Ctx): void {
  * measure and inventing one would put a floating plank in a $2 model. On the floor of a wardrobe is
  * where a man hides the two things he does not want found together or apart.
  */
-function hiddenRoom({ m, at, key }: Ctx): void {
+function hiddenRoom({ at }: Ctx): void {
   // The wardrobe's own floor, and the front band its doors hang over.
   // The wardrobe model sits on decorative feet that raise its internal floor ~0.46 m above the room floor (0.2 + 0.46 = 0.66).
   const WARDROBE_FLOOR_Y = 0.2 + 0.46;
@@ -530,52 +490,10 @@ function hiddenRoom({ m, at, key }: Ctx): void {
   at['hidden.book'] = new Vector3(midX - 0.25, WARDROBE_FLOOR_Y + 0.05, facingZ + 0.35);
 
   /*
-   * The first gate key, beside the book — `key-iron.glb`'s shape at a third of the size it is placed
-   * at in the attic store, because there it is a wall-hung ornament and here it is the thing the
-   * player is looking for.
-   *
-   * Built from primitives for the same reason the book is: this file owns the colliders and the
-   * contact shadows, and ModelProps already has a `key-iron` row. A second row on that file would
-   * collide with the first in exactly the way the hidden wardrobe just did (see its note in
-   * ModelProps), so a small iron shape here is both simpler and safer.
-   *
-   * Unlike everything else in this file it does *not* go through `Batch`. It has to be takeable, and
-   * a batched prop cannot be hidden — `Batch` merges each material's geometry into one mesh, so
-   * toggling visibility on it would take the whole iron dressing of the house with it. These four
-   * meshes therefore live in their own group (`Ctx.key`), which `HouseScene` hides on pick-up.
-   *
-   * The bow, the shaft and two teeth, laid flat on the wardrobe floor. No collider: it is 18 cm of
-   * dressing and the wardrobe's own box is already a wall.
+   * The first gate key is not built here any more. It is key-old.glb (Sketchfab, CC-BY), placed by
+   * ModelProps in the wardrobe's lower drawer and picked up by HouseScene ('hidden.key'). Taking it out
+   * of this file also took out the one thing that had to dodge Batch, so `HouseProps.hiddenKey` is gone.
    */
-  const keyY = WARDROBE_FLOOR_Y + 0.012;
-  const part = (geo: BufferGeometry): void => {
-    const mesh = new Mesh(geo, m.iron);
-    mesh.castShadow = false;
-    mesh.receiveShadow = false;
-    key.add(mesh);
-  };
-  // Authored around the origin, then the group is moved as one — so the hand-off can reposition the
-  // whole key by moving `key.position`, and the four parts never fall out of register with each other.
-  {
-    const shaft = new BoxGeometry(0.02, 0.012, 0.14);
-    shaft.rotateY(Math.PI * 0.25);
-    shaft.translate(-0.03, 0, 0);
-    part(shaft);
-    const bow = new CylinderGeometry(0.035, 0.035, 0.012, 8);
-    bow.translate(0.045, 0, 0.045);
-    part(bow);
-    // Two teeth, so it reads as a key and not as a nail the moment the lantern finds it.
-    const t1 = new BoxGeometry(0.035, 0.012, 0.012);
-    t1.rotateY(Math.PI * 0.25);
-    t1.translate(-0.105, 0, -0.055);
-    part(t1);
-    const t2 = new BoxGeometry(0.022, 0.012, 0.012);
-    t2.rotateY(Math.PI * 0.25);
-    t2.translate(-0.09, 0, -0.085);
-    part(t2);
-  }
-  key.position.set(midX - 0.08, keyY, facingZ);
-  key.name = 'hidden-key';
 }
 
 // --- Assembly --------------------------------------------------------------------------------
@@ -614,11 +532,7 @@ function shadows({ b, m, aabbs }: Ctx): void {
 export function buildProps(mats: FixtureMats): HouseProps {
   const group = new Group();
   group.name = 'props';
-  // The one prop that has to stay movable, so it is parented to `group` for transform inheritance
-  // but never enters the Batch. See `HouseProps.hiddenKey`.
-  const hiddenKey = new Group();
-  group.add(hiddenKey);
-  const ctx: Ctx = { b: new Batch(), m: mats, aabbs: [], at: {}, key: hiddenKey };
+  const ctx: Ctx = { b: new Batch(), m: mats, aabbs: [], at: {} };
   hall(ctx);
   hallway(ctx);
   bedroom(ctx);
@@ -630,7 +544,7 @@ export function buildProps(mats: FixtureMats): HouseProps {
   // Last, so it sees every collider the rooms pushed.
   shadows(ctx);
   const geos = ctx.b.flush(group, 'props');
-  return { group, aabbs: ctx.aabbs, anchors: ctx.at, hiddenKey, geos };
+  return { group, aabbs: ctx.aabbs, anchors: ctx.at, geos };
 }
 
 

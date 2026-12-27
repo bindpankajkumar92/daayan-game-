@@ -78,8 +78,9 @@ import {
 import { GATE_KEYS, GameState, KEY_NAME, type KeyId } from '@/game/GameState';
 import { InteractionSystem } from '@/game/Interaction';
 import { ANISOTROPY_CAP, fitToHeight, ModelLoader } from '@/world/ModelLoader';
-import { MODEL_PLACEMENTS, installModels } from '@/world/ModelProps';
+import { MODEL_PLACEMENTS, findNode, installModels } from '@/world/ModelProps';
 import { armDaayan, stampKillClipGrip } from '@/world/DaayanSword';
+import type { NpcDoor } from '@/game/DoorPieces';
 import { armUpperDoor } from '@/world/UpperDoor';
 import { armInnerDoor } from '@/world/InnerDoor';
 import { armHiddenDoor } from '@/world/HiddenDoor';
@@ -89,6 +90,7 @@ import { DaayanKill } from '@/ai/DaayanKill';
 import { DaayanGrab } from '@/ai/DaayanGrab';
 import { installHeldPhone, PHONE_FILL } from '@/player/HeldPhone';
 import { CoffinBurn } from '@/story/CoffinBurn';
+import { playEnding } from '@/ui/EndingPlayer';
 import { CoffinFire } from '@/effects/CoffinFire';
 import { armRitualCoffin, type CoffinHandles } from '@/world/Coffin';
 import { armAnimatedFurniture, type AnimatedFurnitureHandle } from '@/world/AnimatedFurniture';
@@ -143,22 +145,43 @@ const SECOND_KEY_PENDING = true;
  * Values are AnimatedFurniture ids from the placement hook.
  */
 const CLUE_CONTAINER: Record<string, string> = {
-  'bedroom.father-note': 'dresser-bedroom',
-  'bedroom.mother-photo': 'dresser-bedroom',
+  // The wake room's bedside cabinet (cabinet-wake): the note lies in its sliding drawer, the photo in the
+  // cell behind its door. One toggle opens both, because the file's two clips play together.
+  'bedroom.father-note': 'cabinet-wake',
+  'bedroom.mother-photo': 'cabinet-wake',
   'living.coords-note': 'wardrobe-chateau',
   'hidden.book': 'hidden-wardrobe.glb',
+  'hidden.key': 'hidden-wardrobe.glb',
 };
 
 /**
- * Anchors for the mission clues that HouseProps does not publish. The dresser (x -2.8, z 9.5,
- * facing -z) gets one per drawer section; the chateau almirah (x -0.3, z 5.5, facing +x) one
- * just inside its doors.
+ * Anchors for the mission clues that HouseProps does not publish.
+ *
+ * The note's anchor is only a starting value: the note rides the cabinet's drawer, so the hook below
+ * re-reads its world position every frame (see `followers`). The photo lies on the floor of the cell
+ * behind the door, which does not move. The post-it lies on the chateau almirah's shelf, just inside
+ * the doors (x -0.1, z 5.5, shelf top 0.493).
  */
 const MISSION_ANCHORS: Record<string, Vector3> = {
-  'bedroom.father-note': new Vector3(-3.05, 0.85, 9.05),
-  'bedroom.mother-photo': new Vector3(-2.55, 0.85, 9.05),
-  'living.coords-note': new Vector3(0.2, 1.15, 5.5),
+  'bedroom.father-note': new Vector3(8.465, 0.67, 14.4),
+  // The door's lower cell: floor at y 0.356, x 8.24 .. 8.76. Waits for photo-mother.glb (see photoPlaced).
+  'bedroom.mother-photo': new Vector3(8.5, 0.38, 14.4),
+  'living.coords-note': new Vector3(-0.1, 0.51, 5.85),
 };
+
+/**
+ * How far from a clue's anchor the crosshair may be and still count as pointing at it, metres.
+ * Small things whose anchor sits on the object itself are tight; the rest keep a forgiving default
+ * because their anchors were written loosely, a little off the paper.
+ */
+const CLUE_RADIUS: Record<string, number> = {
+  'bedroom.father-note': 0.2,
+  'bedroom.mother-photo': 0.18,
+  'living.coords-note': 0.18,
+  'hidden.book': 0.28,
+  'hidden.key': 0.16,
+};
+const CLUE_RADIUS_DEFAULT = 0.4;
 
 /**
  * HUD coordinates: whole metres from the spawn point, y from the floor under the feet. The spawn
@@ -391,6 +414,7 @@ export function buildHouseScene(
       id,
       pos: anchor,
       reach: 2.4,
+      radius: 0.3,
       label: () => (state.hasKey(k) ? null : `Take the ${KEY_NAME[k]}`),
       onUse: () => {
         if (!state.collectKey(k)) return;
@@ -436,6 +460,7 @@ export function buildHouseScene(
       id: `gate.lock${i}`,
       pos: anchor,
       reach: 1.9,
+      radius: 0.4,
       label: () => {
         if (state.isLockOpen(k)) return null;
         if (state.hasKey(k)) return `Turn the ${KEY_NAME[k]}`;
@@ -455,9 +480,9 @@ export function buildHouseScene(
         hud.setKeyUsed(k);
         const left = state.locksRemaining();
         if (left === 0) {
-          // All three locks are off: the door swings, and stepping out onto the porch ends the run.
           openGate();
-          hud.showToast('The last lock falls. RUN.', 4.0);
+          // The third lock is the ending: black, then the video. No toast — the run is over.
+          beginEnding();
         } else {
           hud.showToast(`${left} more.`, 2.8);
         }
@@ -478,6 +503,30 @@ export function buildHouseScene(
   /** After the burn the lantern is gone and the camera light becomes the phone's flashlight. */
   let phoneLight = false;
   let hiddenWardrobe: AnimatedFurnitureHandle | null = null;
+  /**
+   * Doors Daayan may open for herself. The models land before and after her AI is built, so a door that
+   * arrives early waits here and `registerNpcDoor` hands it over once she exists.
+   */
+  const pendingNpcDoors: NpcDoor[] = [];
+  let registerNpcDoor: (door: NpcDoor | null) => void = (door) => {
+    if (door) pendingNpcDoors.push(door);
+  };
+  /** Roots the clue props ride on, kept so a prop placed later can be parented to a moving part. */
+  let hiddenWardrobeRoot: Object3D | null = null;
+  let cabinetWakeRoot: Object3D | null = null;
+  /** The key in the hidden wardrobe's drawer; null before it lands and again once it is taken. */
+  let hiddenKeyRoot: Object3D | null = null;
+  /**
+   * Interaction anchors that must track a prop riding a sliding drawer. `at` is the Vector3 the
+   * interactable holds, mutated in place each frame, so the prompt stays on the paper, not on the
+   * empty spot it lay at when the drawer was shut.
+   */
+  const followers: { at: Vector3; dy: number; root: () => Object3D | null }[] = [];
+  /** Each clue's own anchor, by id, so a placement hook can hand it to `followers`. */
+  const clueAnchors = new Map<string, Vector3>();
+  /** True once photo-mother.glb has been placed. Until then the photo clue offers nothing. */
+  let photoPlaced = false;
+  const followBox = new Box3();
   const animatedFurnitures: AnimatedFurnitureHandle[] = [];
   /** Furniture by AnimatedFurniture id, so clues inside them can ask whether they are open. */
   const furnitureById = new Map<string, AnimatedFurnitureHandle>();
@@ -489,6 +538,7 @@ export function buildHouseScene(
     id: 'coffin.lid',
     pos: new Vector3(PLACE.altar.x, BASE_Y + 0.35, PLACE.altar.z),
     reach: 2.4,
+    radius: 1.0,
     label: () => (coffinOpenRequested ? null : 'Open the coffin'),
     onUse: () => {
       if (coffinOpenRequested) return;
@@ -504,6 +554,7 @@ export function buildHouseScene(
     id: 'coffin.burn',
     pos: new Vector3(PLACE.altar.x, BASE_Y + 0.35, PLACE.altar.z),
     reach: 2.4,
+    radius: 1.0,
     label: () =>
       !sonBurned && coffinOpenRequested && state.hasKey('key-coffin') && !burnSequence?.isActive()
         ? 'Throw the lantern'
@@ -521,17 +572,14 @@ export function buildHouseScene(
   /** The screen's handle — mixer tick plus the opener the noise:alert path uses — null until placed. */
   let ritualScreen: RitualDoorsHandle | null = null;
   let screenUnlocked = false;
-  const LOCK_PANEL = new Vector3(RITUAL_DOOR.x + 0.13, RITUAL_DOOR.bottom + 1.3, RITUAL_DOOR.z + RITUAL_DOOR.half + 0.32);
-  {
-    const panel = new Batch();
-    panel.box(fx.iron, 0.05, 0.22, 0.15, LOCK_PANEL.x, LOCK_PANEL.y, LOCK_PANEL.z);
-    panel.box(fx.glow, 0.012, 0.035, 0.1, LOCK_PANEL.x + 0.03, LOCK_PANEL.y + 0.065, LOCK_PANEL.z);
-    for (const g of panel.flush(fixtures, 'screen-lock')) track(g);
-  }
+  // Where the keypad hangs (keypad-wall.glb, placed in ModelProps). The procedural iron box that stood here
+  // is gone; this is only the prompt's anchor now, on the keypad's face.
+  const LOCK_PANEL = new Vector3(-21.77, RITUAL_DOOR.bottom + 1.3, 3.52);
   interact.add({
     id: 'basement.screen-lock',
-    pos: new Vector3(LOCK_PANEL.x + 0.3, LOCK_PANEL.y, LOCK_PANEL.z),
+    pos: LOCK_PANEL,
     reach: 2.0,
+    radius: 0.2,
     label: () => (screenUnlocked || ritualOpen ? null : 'Enter the code'),
     onUse: () => {
       if (screenUnlocked || ritualOpen) return;
@@ -549,16 +597,6 @@ export function buildHouseScene(
     },
   });
 
-  // --- The diary hands over the first key (mission steps 4-5) ---
-  // On *close* of the first read, appended to the clue's own toast (the HUD has one toast slot).
-  const handOff = (id: string): string | null => {
-    if (id !== 'hidden.book') return null;
-    if (!state.collectKey('key-father')) return null;
-    props.hiddenKey.visible = false;
-    hud.setKeyHeld('key-father', true);
-    return `You take the ${KEY_NAME['key-father']}.`;
-  };
-
   // --- Everything readable ---
   // One registration per CLUES entry with an anchor (HouseProps' own, or MISSION_ANCHORS). Reading
   // stays available forever; the tension raise and the one-line beat fire on the first read, on close.
@@ -570,28 +608,56 @@ export function buildHouseScene(
     return h?.isOpen() ?? false;
   };
   for (const [id, spec] of Object.entries(CLUES)) {
-    const at = props.anchors[id] ?? MISSION_ANCHORS[id];
+    // A copy, so a clue riding a drawer can move its own anchor without editing the module constant.
+    const at = (props.anchors[id] ?? MISSION_ANCHORS[id])?.clone();
     if (!at) continue;
+    clueAnchors.set(id, at);
+    // The photo's model is not in yet: offering a prompt over an empty cell would be a lie.
+    const present = (): boolean => id !== 'bedroom.mother-photo' || photoPlaced;
     interact.add({
       id,
       pos: at,
       reach: 2.0,
-      label: () => (containerOpen(id) ? spec.prompt : null),
+      radius: CLUE_RADIUS[id] ?? CLUE_RADIUS_DEFAULT,
+      label: () => (present() && containerOpen(id) ? spec.prompt : null),
       onUse: () => {
-        if (!containerOpen(id)) return;
+        if (!present() || !containerOpen(id)) return;
         if (!state.markSeen(id)) {
           showNote(overlay, spec.doc);
           return;
         }
         showNote(overlay, spec.doc, () => {
           if (spec.raises) state.raiseTension(spec.raises);
-          const extra = handOff(id);
-          const line = [spec.firstToast, extra].filter((s): s is string => !!s).join(' ');
-          if (line) hud.showToast(line, 4.5);
+          if (spec.firstToast) hud.showToast(spec.firstToast, 4.5);
         });
       },
     });
   }
+
+  // --- The first gate key (mission steps 4-5) ---
+  // key-old.glb lies in the hidden wardrobe's lower drawer, which slides out with the doors; the key rides
+  // it (see the 'hidden-key' placement hook) and `followers` keeps this anchor on it. The diary no longer
+  // hands it over: the player has to find the drawer and take it.
+  const keyAnchor = new Vector3(17.3, 0.5, -5.5);
+  followers.push({ at: keyAnchor, dy: 0.02, root: () => hiddenKeyRoot });
+  interact.add({
+    id: 'hidden.key',
+    pos: keyAnchor,
+    reach: 2.0,
+    radius: CLUE_RADIUS['hidden.key'] ?? CLUE_RADIUS_DEFAULT,
+    label: () =>
+      hiddenKeyRoot === null || state.hasKey('key-father') || !containerOpen('hidden.key')
+        ? null
+        : `Take the ${KEY_NAME['key-father']}`,
+    onUse: () => {
+      if (hiddenKeyRoot === null || !containerOpen('hidden.key')) return;
+      if (!state.collectKey('key-father')) return;
+      hiddenKeyRoot.removeFromParent();
+      hiddenKeyRoot = null;
+      hud.setKeyHeld('key-father', true);
+      hud.showToast(`You take the ${KEY_NAME['key-father']}.`, 3.0);
+    },
+  });
 
   /** True while the player stands where the almirah note points (see HIDDEN_DOOR_COORDS). */
   const atHiddenDoorCoords = (): boolean => {
@@ -603,36 +669,60 @@ export function buildHouseScene(
     );
   };
 
-  // --- Walking out ---
-  // The escape is not a button and not a prompt. Once the three bolts are back and the leaves have
-  // swung, the porch is simply reachable, and standing on it ends the game — per §7 the gate
-  // opening *is* the ending. A future cutscene hangs off endGame() and nothing else changes.
+  // --- The ending ---
+  // The escape is not a walk onto the porch. The moment the third lock turns, the world fades to
+  // black and the video cutscene plays: the bike, the chase, and she does not follow. `ended` is
+  // shared with the catch flow; nothing here may fire twice.
   let ended = false;
-  const ESCAPE_Z = GATE.z - 1.1;
+  /** True from the third lock until the run ends; read by isCinematic and the DEV handle. */
+  let endingActive = false;
 
-  const endGame = (): void => {
+  /**
+   * The end card, shown by the cutscene's onFinish once it ends on black. "Ride On" reloads the
+   * page — the run is over, there is nothing left to do in this house, and a fresh boot lands on
+   * the title menu, which is where an ending belongs.
+   */
+  const showEndCard = (): void => {
+    overlay.show(
+      (content) => {
+        content.appendChild(
+          overlayTitle(localize('You escaped. For now.'), localize('The twelfth nail is still empty.')),
+        );
+        const body = document.createElement('div');
+        body.style.cssText = 'font: italic 400 15px/1.75 Georgia, serif; color: #ddd2bd;';
+        for (const line of [
+          'The fog takes the road behind you. The headlight shrinks to a spark ahead.',
+          'She does not follow. She has never needed to.',
+        ]) {
+          const p = document.createElement('p');
+          p.style.cssText = 'margin: 0 0 0.7em;';
+          p.textContent = localize(line);
+          body.appendChild(p);
+        }
+        content.appendChild(body);
+        content.appendChild(
+          overlayButton(localize('Ride On'), () => window.location.reload(), 'width: 100%; margin-top: 8px;'),
+        );
+      },
+      undefined,
+      { dismissible: false },
+    );
+  };
+
+  /**
+   * The third lock just turned. The gate swings in the dark behind the fade; the video takes the
+   * story from here. `state.escape()` fires `game:escaped` exactly as it always did.
+   */
+  const beginEnding = (): void => {
     if (ended) return;
     ended = true;
+    endingActive = true;
     state.escape();
     hud.setPrompt(null);
-    overlay.show((content) => {
-      content.appendChild(overlayTitle(localize('Outside'), localize('The gate stands open behind you')));
-      const body = document.createElement('div');
-      body.style.cssText = 'font: italic 400 15px/1.75 Georgia, serif; color: #ddd2bd;';
-      for (const line of [
-        'The cold is real, and the fog is real, and the road is somewhere ahead of you in it.',
-        'Behind you the house has gone quiet. The twelfth nail is still empty.',
-      ]) {
-        const p = document.createElement('p');
-        p.style.cssText = 'margin: 0 0 0.7em;';
-        p.textContent = localize(line);
-        body.appendChild(p);
-      }
-      content.appendChild(body);
-      content.appendChild(
-        overlayButton(localize('Walk'), () => overlay.close(), 'width: 100%; margin-top: 8px;'),
-      );
-    });
+    hud.setCinematic(true);
+    touch.setPaused(true);
+    controller.setMovementLocked(true);
+    void playEnding({ onFinish: showEndCard });
   };
 
   /**
@@ -675,7 +765,7 @@ export function buildHouseScene(
     if (overlay.isOpen()) overlay.close();
     else interact.use();
   });
-  hud.showToast('You wake on a bed in the dark bedroom.', 4.0);
+  hud.showToast('You wake on the floor of a dark store room.', 4.0);
 
   // --- Imported art ---
   // Started after setAabbs on purpose: these load over several frames and push their colliders into
@@ -699,10 +789,9 @@ export function buildHouseScene(
   /**
    * Her animation clips, kept separately from the root.
    *
-   * `installModels` hands both to the placement hook, but the AI is constructed after this and needs
-   * to build its own mixer — deliberately separate from ModelProps' own, so driving `timeScale` from
-   * her real speed cannot interfere with the distance cull that stops ModelProps evaluating a clip
-   * nobody can see.
+   * `installModels` hands both to the placement hook, but the AI is constructed after this. It owns
+   * her sole mixer; her placement deliberately has no `clip`, so locomotion, both kills and this
+   * speed control all write her bones through the same mixer.
    */
   let daayanClips: readonly AnimationClip[] = [];
   // The sword goes in on the placement hook rather than here, because it is measured in her bone
@@ -728,24 +817,28 @@ export function buildHouseScene(
     // Same reason as the knife: the hinge is placed from the leaf's world box, which only exists once
     // the fit has written the root's scale and position.
     if (name === 'door.glb') {
-      armUpperDoor(root, {
-        aabbs,
-        player: controller,
-        interact,
-        tween,
-        toast: (msg) => hud.showToast(msg, 4.0),
-        onError: reportError,
-      });
+      registerNpcDoor(
+        armUpperDoor(root, {
+          aabbs,
+          player: controller,
+          interact,
+          tween,
+          toast: (msg) => hud.showToast(msg, 4.0),
+          onError: reportError,
+        }),
+      );
     }
     if (name === 'door-inner.glb') {
-      armInnerDoor(root, {
-        aabbs,
-        player: controller,
-        interact,
-        tween,
-        toast: (msg) => hud.showToast(msg, 4.0),
-        onError: reportError,
-      });
+      registerNpcDoor(
+        armInnerDoor(root, {
+          aabbs,
+          player: controller,
+          interact,
+          tween,
+          toast: (msg) => hud.showToast(msg, 4.0),
+          onError: reportError,
+        }),
+      );
     }
     if (name === 'hidden-door') {
       // The leaf for the carved opening in the nook's west wall. Same hinge surgery as the other two
@@ -807,6 +900,7 @@ export function buildHouseScene(
       }
     }
     if (name === 'hidden-wardrobe.glb') {
+      hiddenWardrobeRoot = root;
       const h = armAnimatedFurniture({
         id: 'hidden-wardrobe.glb',
         root,
@@ -833,7 +927,7 @@ export function buildHouseScene(
         interact,
         openLabel: 'Open Drawer',
         closeLabel: 'Close Drawer',
-        openToast: 'The drawer slides open. Two sections, something in each.',
+        openToast: 'The drawer slides open. Nothing but dust.',
         closeToast: 'You close the drawer.',
         toast: (msg) => hud.showToast(msg, 3.0),
         onError: reportError,
@@ -843,6 +937,43 @@ export function buildHouseScene(
         furnitureById.set(name, h);
       }
     }
+    if (name === 'cabinet-wake') {
+      cabinetWakeRoot = root;
+      const h = armAnimatedFurniture({
+        id: 'cabinet-wake',
+        root,
+        clips,
+        interact,
+        openLabel: 'Open the cabinet',
+        closeLabel: 'Close the cabinet',
+        openToast: 'The drawer slides out and the door swings open.',
+        closeToast: 'You close the cabinet.',
+        toast: (msg) => hud.showToast(msg, 3.0),
+        onError: reportError,
+      });
+      if (h) {
+        animatedFurnitures.push(h);
+        furnitureById.set(name, h);
+      }
+    }
+    // The father's note lies on the cabinet's top drawer, and rides it out. `attach` keeps its world
+    // transform, so it stays exactly where the row put it while the drawer is shut.
+    if (name === 'note-father' && cabinetWakeRoot !== null) {
+      const drawer = findNode(cabinetWakeRoot, 'Cube002_2');
+      if (drawer) drawer.attach(root);
+      else reportError(new Error('cabinet-wake has no top drawer node'), 'note-father:attach');
+      const at = clueAnchors.get('bedroom.father-note');
+      if (at) followers.push({ at, dy: 0.02, root: () => root });
+    }
+    // The first gate key lies in the hidden wardrobe's lower drawer and rides it the same way.
+    if (name === 'hidden-key' && hiddenWardrobeRoot !== null) {
+      const drawer = findNode(hiddenWardrobeRoot, 'Cube008');
+      if (drawer) drawer.attach(root);
+      else reportError(new Error('hidden wardrobe has no lower drawer node'), 'hidden-key:attach');
+      hiddenKeyRoot = root;
+    }
+    // The mother's photo: the interaction is only offered once its model exists (the art is not in yet).
+    if (name === 'photo-mother') photoPlaced = true;
     if (name === 'cabinet-animated') {
       const h = armAnimatedFurniture({
         id: 'cabinet-animated',
@@ -951,6 +1082,11 @@ export function buildHouseScene(
     getClips: () => daayanClips,
     player: controller,
     obstacles: aabbs,
+    // The hall's walls are drawn by imported facings whose own colliders land later; she gets the sealed
+    // backing from the first frame, or she paths and sees straight through them.
+    structural: house.structural,
+    // Ajar door leaves: walls to her body, so a half-open doorway is passable only through its gap.
+    extraSolids: models.leafSolids,
     floors,
     hidingSpots,
     start: daayanStart,
@@ -978,6 +1114,16 @@ export function buildHouseScene(
     camera: engine.camera,
   });
 
+  // From here doors register straight with her, and any that landed first are handed over.
+  registerNpcDoor = (door) => {
+    if (door) ai.registerDoor(door);
+  };
+  for (const d of pendingNpcDoors) ai.registerDoor(d);
+  pendingNpcDoors.length = 0;
+  // Her grid was baked before any model landed. Once they all have, bake it again from the world as it is,
+  // so the furniture, the faced walls and the wardrobes are in her map and not just in the player's.
+  void models.allReady.then(() => ai.refreshWorld());
+
   /**
    * Hiding spots are registered asynchronously as their models land, so the list is rebuilt rather than
    * captured: the AI's search consults it every time it plans an itinerary (§14 requires a search to
@@ -986,7 +1132,11 @@ export function buildHouseScene(
   const refreshHidingSpots = (): void => {
     hidingSpots.length = 0;
     for (const s of hiding.getSpots()) {
-      hidingSpots.push({ id: s.id, position: new Vector3(s.use.x, s.use.y, s.use.z) });
+      hidingSpots.push({
+        id: s.id,
+        position: new Vector3(s.use.x, s.use.y, s.use.z),
+        kind: s.kind,
+      });
     }
   };
   refreshHidingSpots();
@@ -1040,7 +1190,9 @@ export function buildHouseScene(
   const killFx = new KillFx();
   const daayanGrab = new DaayanGrab(() => daayanRoot, engine.camera);
   let killClip: AnimationClip | null = null;
+  let bedKillClip: AnimationClip | null = null;
   let killClipReady = false;
+  let bedKillClipReady = false;
   let killDisposed = false;
   let catchSequence: DaayanKill | null = null;
 
@@ -1063,14 +1215,16 @@ export function buildHouseScene(
           () => {
             state.reset();
             ended = false;
+            hiding.releaseForCatch();
             controller.warpTo(new Vector3(SPAWN.x, SPAWN.y, SPAWN.z), SPAWN.yaw);
+            controller.setMovementLocked(false);
             ai.endKill();
             ai.resetToStart();
             held.setVisible(true);
             touch.setPaused(false);
             catchSequence?.reset();
             overlay.close();
-            hud.showToast('You wake on a bed in the dark bedroom.', 4.0);
+            hud.showToast('You wake on the floor of a dark store room.', 4.0);
           },
           'width: 100%; margin-top: 8px;',
         ),
@@ -1079,12 +1233,14 @@ export function buildHouseScene(
   };
 
   const respawnAfterCatch = (): void => {
+    hiding.releaseForCatch();
     controller.warpTo(new Vector3(SPAWN.x, SPAWN.y, SPAWN.z), SPAWN.yaw);
+    controller.setMovementLocked(false);
     ai.endKill();
     ai.resetToStart();
     held.setVisible(true);
     touch.setPaused(false);
-    hud.showToast('You wake on the bed, and the house has shifted.', 4.0);
+    hud.showToast('You wake on the floor, and the house has shifted.', 4.0);
   };
 
   catchSequence = new DaayanKill({
@@ -1101,10 +1257,16 @@ export function buildHouseScene(
     if (ended || state.isDead()) return;
     const alive = state.caught();
     hud.setPrompt(null);
-    // A catch inside a hiding pocket would put the kill camera inside the furniture, so those keep
-    // the old instant consequence. So does a missing clip — the sequence refuses to start and the
-    // fallback spends the life exactly as the game has always done.
-    const started = !hiding.isHidden() && catchSequence !== null && catchSequence.start(alive);
+    // A bed catch has its own climb / inverted-peek clip; the player stays in the low pocket.
+    // Clear only the hiding state/mask: releaseForCatch does not warp or unlock the camera. A
+    // wardrobe catch (or a missing clip) keeps the old instant consequence.
+    const hidingKind = hiding.getActiveKind();
+    const underBed = hidingKind === 'bed';
+    if (hidingKind !== null) hiding.releaseForCatch();
+    const started =
+      (hidingKind === null || underBed) &&
+      catchSequence !== null &&
+      catchSequence.start(alive, underBed ? 'under-bed' : 'standing');
     if (started) {
       held.setVisible(false);
       touch.setPaused(true);
@@ -1114,17 +1276,23 @@ export function buildHouseScene(
     held.setVisible(true);
     touch.setPaused(false);
     controller.warpTo(new Vector3(SPAWN.x, SPAWN.y, SPAWN.z), SPAWN.yaw);
+    controller.setMovementLocked(false);
     ai.endKill();
     ai.resetToStart();
     if (!alive) showDeathCard();
-    else hud.showToast('You wake on the bed, and the house has shifted.', 4.0);
+    else hud.showToast('You wake on the floor, and the house has shifted.', 4.0);
   }
 
   function tryPrepareKill(): void {
-    if (killDisposed || killClipReady || !killClip || !daayanRoot) return;
-    if (!stampKillClipGrip(killClip, daayanRoot)) return;
-    ai.setKillClip(killClip);
-    killClipReady = true;
+    if (killDisposed || !daayanRoot || (killClipReady && bedKillClipReady)) return;
+    if (!killClipReady && killClip && stampKillClipGrip(killClip, daayanRoot)) {
+      ai.setKillClip(killClip);
+      killClipReady = true;
+    }
+    if (!bedKillClipReady && bedKillClip && stampKillClipGrip(bedKillClip, daayanRoot)) {
+      ai.setBedKillClip(bedKillClip);
+      bedKillClipReady = true;
+    }
   }
 
   new GLTFLoader()
@@ -1138,6 +1306,18 @@ export function buildHouseScene(
     .catch((err) => {
       // Optional asset: the instant catch path is the fallback, so this is a warning, not a red box.
       console.warn('kill clip unavailable; catches will use the instant path', err);
+    });
+
+  new GLTFLoader()
+    .loadAsync('/assets/models/daayan-bed-kill.glb')
+    .then((gltf) => {
+      const clip = gltf.animations[0];
+      if (!clip) return;
+      bedKillClip = clip;
+      tryPrepareKill();
+    })
+    .catch((err) => {
+      console.warn('under-bed kill clip unavailable; bed catches will use the instant path', err);
     });
 
   // --- The coffin burn ---
@@ -1288,6 +1468,14 @@ export function buildHouseScene(
      * Stage the final burn without solving the whole house. This bypasses the trigger, not the beat:
      * it opens the coffin if needed, then starts the same sequence the interaction starts.
      */
+    /**
+     * Stage the ending without finding three keys: locks are bypassed, not the cut — the same
+     * beginEnding() the third lock calls fires here, so the video and the end card are exercised.
+     */
+    handles.ending = () => {
+      beginEnding();
+      return true;
+    };
     handles.burn = () => {
       if (!coffinOpenRequested) {
         coffinOpenRequested = true;
@@ -1482,8 +1670,8 @@ export function buildHouseScene(
     // The clip and the rig land in either order. One cheap guard per frame until both exist.
     if (!killClipReady) tryPrepareKill();
 
-    // Skinned models advance even behind an open overlay: the daayan's clip is a 17 s loop and
-    // freezing it while the player reads a note would make her twitch on close.
+    // Animated props advance even behind an open overlay; freezing a visible idle while the player
+    // reads a note would make it twitch on close. The Daayan's sole mixer advances in ai.update.
     models.update(dt);
     // Also before the overlay return, and for the same reason: the cat is mid-stride between two
     // waypoints, and freezing it while the player reads a note would leave it standing in a doorway.
@@ -1495,6 +1683,16 @@ export function buildHouseScene(
     // solved, then one 1.2 s swing, then clamped open.
     coffinLid?.tick(dt);
     for (const f of animatedFurnitures) f.tick(dt);
+    // After the drawers have moved this frame, so the prompt is on the paper and not a frame behind it.
+    for (const f of followers) {
+      const r = f.root();
+      if (r === null) continue;
+      // Parents too: the drawer node moved this frame and nothing has refreshed its matrix yet. The
+      // box centre, not the root's origin, because fitToHeight leaves the origin off the geometry.
+      r.updateWorldMatrix(true, true);
+      followBox.setFromObject(r).getCenter(f.at);
+      f.at.y += f.dy;
+    }
 
     // Tweens run backwards so a finished one can be spliced out mid-loop.
     for (let i = tweens.length - 1; i >= 0; i--) {
@@ -1578,7 +1776,7 @@ export function buildHouseScene(
      */
     // The burn freezes her too. The player is standing over the coffin; a catch landing during the
     // ignition would only replace the finale with a respawn.
-    if (!overlay.isOpen() && !burnSequence?.isActive()) ai.update(dt);
+    if (!overlay.isOpen() && !burnSequence?.isActive() && !endingActive) ai.update(dt);
 
     // The cutscenes' clocks, cameras and black. They run after her mixer tick so the frame the camera
     // lands on belongs to the pose just produced, and before the prompt/escape code so a locked
@@ -1586,9 +1784,11 @@ export function buildHouseScene(
     catchSequence?.update(dt);
     // After the sequence has written this frame's look and shake, so the fist lands on the camera
     // the renderer is about to draw from. Her mixer has already posed the arm; this only re-aims it.
-    if (catchSequence?.isActive()) daayanGrab.apply(catchSequence.getElapsed());
+    if (catchSequence?.isActive() && catchSequence.getMode() === 'standing') {
+      daayanGrab.apply(catchSequence.getElapsed());
+    }
     burnSequence?.update(dt);
-    if (catchSequence?.isActive() || burnSequence?.isActive()) {
+    if (catchSequence?.isActive() || burnSequence?.isActive() || endingActive) {
       hud.setPrompt(null);
       touch.setInteractionVerb('interact');
       return;
@@ -1617,7 +1817,6 @@ export function buildHouseScene(
     // what the player can touch on purpose, and what they knock over by accident. It reads the
     // controller's position, which main.ts has already advanced for this frame.
     noiseProps?.update(dt);
-    if (gateOpen && !ended && engine.camera.position.z < ESCAPE_Z) endGame();
   };
 
   const dispose = (): void => {
@@ -1673,7 +1872,8 @@ export function buildHouseScene(
       return true;
     },
     isHidden: () => hiding.isHidden(),
-    isCinematic: () => (catchSequence?.isActive() ?? false) || (burnSequence?.isActive() ?? false),
+    isCinematic: () =>
+      (catchSequence?.isActive() ?? false) || (burnSequence?.isActive() ?? false) || endingActive,
     dispose,
   };
 }

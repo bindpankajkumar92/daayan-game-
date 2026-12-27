@@ -179,6 +179,20 @@ export class PatrolSystem {
     return this.points;
   }
 
+  /**
+   * Resolve every waypoint again after the grid was re-baked.
+   *
+   * A point that was walkable before may now be inside a wardrobe's footprint. Left alone she would path
+   * to the nearest free cell, stop a metre short, and never get within the 0.9 m arrival radius, so she
+   * would stand there for good. A point that cannot be resolved keeps its old position.
+   */
+  refresh(grid: NavGrid): void {
+    for (const p of this.points) {
+      const nav = grid.nearestWalkable(p.x, p.z, 4);
+      if (nav) p.nav = nav;
+    }
+  }
+
   byId(id: string): Waypoint | null {
     return this.points.find((p) => p.id === id) ?? null;
   }

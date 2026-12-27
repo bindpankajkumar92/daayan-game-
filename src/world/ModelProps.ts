@@ -1176,6 +1176,14 @@ export const MODEL_PLACEMENTS: ModelPlacement[] = [
     collide: true,
     shadow: 1,
   },
+  // The scrap with the hidden door's coordinates, on the chateau almirah's inner shelf (top y 0.493 once the
+  // almirah is fitted to 2.5 m, x -0.660 .. 0.118, z 4.870 .. 6.130). Sketchfab "Post it notes" by sousinho
+  // (CC-BY), one sheet, with X 14 / Y 2 / Z -15 written on it. yaw pi/2 turns the writing to read upright for
+  // a player standing east of the almirah and looking west into it. Must come after the almirah's row.
+  // Off the centre line: the almirah's middle stile (z 5.375 .. 5.625) stands in front of z 5.5 and hid it
+  // from anyone looking in square-on. z 5.85 is 0.35 m to the +z side, clear of the stile and still 0.28 m
+  // inside the shelf's end at 6.13; x -0.1 brings it 0.2 m nearer the doors than it was.
+  { name: 'note-coords.glb', id: 'note-coords', height: 0.1, x: -0.1, y: 0.495, z: 5.85, yaw: Math.PI / 2, albedo: 1.5 },
   // Summer cafe table and folding chairs, full realistic scale in the large living room.
   {
     name: 'caffe-set.glb',
@@ -1267,6 +1275,26 @@ export const MODEL_PLACEMENTS: ModelPlacement[] = [
   //
   // No `id`, so WARDROBE_NAMES still matches and this is a hiding place. albedo 1.6 as it always was.
   { name: 'closet-old.glb', height: 2.1179, x: 4.4, z: 16.65, collide: true, albedo: 1.6, shadow: 1 },
+
+  // --- The wake room: this store room is where the player wakes (SPAWN, HouseRooms) ---
+  // Both files below are byte-identical copies of ones used upstairs (bed-old.glb, cabinet-animated.glb).
+  // The loader caches by file and hands every row the same Group, so a second row on the same file would
+  // re-fit the first one (see the hidden wardrobe's note); a copy gets its own cache entry.
+  //
+  // The old bed, along the east wall in the south-east corner, head to the north wall. Fitted 0.786 x
+  // 1.756 x 0.682 (z longest, headboard at the file's -z end, so yaw pi puts it at +z). x 8.4 spans
+  // 8.007 .. 8.793 against the east facing's front at 8.84, z 15.9 spans 15.022 .. 16.778 against the
+  // north facing's front at 17.04. No `id`, so BED_NAMES matches the file name and it is a hiding place.
+  { name: 'bed-old-wake.glb', height: 1.7557, x: 8.4, z: 15.9, yaw: Math.PI, collide: true, albedo: 1.8, shadow: 1 },
+  // The bedside cabinet beside it, doors to the west. Fitted 0.682 x 0.85 x 0.644 at yaw pi (the file's
+  // door faces +x, so pi turns it into the room): x 8.129 .. 8.811 is 3 cm off the east facing, z 14.078 ..
+  // 14.722 leaves 0.30 m to the bed's foot. One top drawer, and a door over two cells: the drawer's floor is
+  // at y 0.647, the door's upper cell floor at 0.356. HouseScene arms it as 'cabinet-wake' and rides the
+  // father's note on the drawer (see `rigs`).
+  { name: 'cabinet-wake.glb', id: 'cabinet-wake', height: 0.85, x: 8.47, z: 14.4, yaw: Math.PI, collide: true, shadow: 1 },
+  // The father's note, flat on the drawer's floor (x 8.229 .. 8.701, z 14.18 .. 14.62, top at y 0.647).
+  // yaw -pi/2 turns the text so it reads upright to a player standing west of the cabinet, looking east.
+  { name: 'note-father.glb', id: 'note-father', height: 0.2, x: 8.465, y: 0.649, z: 14.4, yaw: -Math.PI / 2, albedo: 1.5 },
 
   // --- Basement ---
   // Its five runs, faced. Two of them touch basement.glb's own dressing by a centimetre: the water pipe
@@ -1420,6 +1448,14 @@ export const MODEL_PLACEMENTS: ModelPlacement[] = [
     albedo: 1.8,
     drop: ['Plane011'],
   },
+  // The digital lock on the basement wall, just north of the ritual screen, keys facing east into the
+  // basement. Sketchfab "CC0 - Keypad Door Lock" by plaggy (CC-BY). The file's keys face +z, so yaw pi/2
+  // turns them to +x. Fitted 0.2 m tall (0.14 wide, 0.059 deep), measured with tools/.place.mjs: x spans
+  // -21.835 .. -21.775, so its back is 5 mm proud of the damaged-wall facing's front at -21.84 and it sits
+  // flat on the wall rather than in it. z 3.45 .. 3.59 clears the opening's jamb at 3.2. y BASE_Y + 1.2 ..
+  // + 1.4, centred on the old panel's height (BASE_Y + 1.3). HouseScene's 'basement.screen-lock' prompt
+  // anchors on its face (LOCK_PANEL).
+  { name: 'keypad-wall.glb', id: 'keypad-wall', height: 0.2, x: -21.805, y: BASE_Y + 1.2, z: 3.52, yaw: Math.PI / 2, albedo: 1.3, maxEyeY: -0.2 },
   // Heavy industrial metal mechanical table for the basement workshop.
   {
     name: 'table-mechanical.glb',
@@ -1610,7 +1646,10 @@ export const MODEL_PLACEMENTS: ModelPlacement[] = [
   // of a contact area here: it is her silhouette with both arms out and a sword held away from her body,
   // and at 1 that is a 1.2 m puddle around a figure standing on two feet. At 0.45 it is a patch a little
   // wider than her stance, which is what a lantern two metres away actually casts.
-  { name: 'daayan.glb', height: 1.85, x: -28.4, y: BASE_Y, z: 4.3, yaw: 2.41, clip: 0, speed: 0.6, shadow: 0.45 },
+  //
+  // No `clip`: DaayanAI owns her only mixer. A second placement mixer can overwrite a held kill pose
+  // when the AI skips an unchanged-value write.
+  { name: 'daayan.glb', height: 1.85, x: -28.4, y: BASE_Y, z: 4.3, yaw: 2.41, shadow: 0.45 },
   // arms.glb is not here either — it is the player's own arm now, on the camera. See HeldLantern.
 
   // --- Upper storey (see UP_SHAFT and UPPER in HouseRooms) ---
@@ -1845,6 +1884,15 @@ export const MODEL_PLACEMENTS: ModelPlacement[] = [
     minEyeY: 1.2,
   },
   /**
+   * The father's key, in the wardrobe's lower drawer. Sketchfab "Old Key" by Autonarch (CC-BY), rolled flat
+   * in Blender (glb files/key_old_sketchfab.glb). The drawer's floor is at y 0.472 (source 0.314, fitted at
+   * 0.8676) and spans x 16.78 .. 17.82, z -5.75 .. -5.25; HouseScene parents this to the drawer node so it
+   * slides out with it, and the 'hidden.key' prompt follows. Replaces the procedural iron key that lay beside
+   * the diary. 0.16 m long, which reads as a real house key against a 1.04 m drawer. Must come after the
+   * wardrobe's row.
+   */
+  { name: 'key-old.glb', id: 'hidden-key', height: 0.16, x: 17.15, y: 0.474, z: -5.5, yaw: 0.6, albedo: 2.2, minEyeY: 1.2 },
+  /**
    * The mother, seated inside the wardrobe in a deep crouch / huddled sitting position in the right corner.
    *
    * Placed inside the right bay of `hidden-wardrobe.glb` on its floor boards. The seated model
@@ -2072,11 +2120,29 @@ export const MODEL_PLACEMENTS: ModelPlacement[] = [
   { name: 'gate-main.glb', height: 2.5, x: GATE.x, z: GATE.z - 0.03, albedo: 2.0, first: true },
 ];
 
+/**
+ * How many boxes trace an ajar leaf for Daayan's body. The player's keep-out uses 4, which is plenty to
+ * keep an eye out of a slab; a body has to be *stopped* by the slab and *admitted* by the gap beside it,
+ * and a leaf lies about 57 degrees across its opening, so every axis-aligned box round a stretch of it
+ * also covers the triangle of free floor behind that stretch. Ten boxes keep that triangle small enough
+ * that the channel past the leaf is still wider than her body.
+ */
+export const LEAF_SOLID_SEGS = 10;
+
 export interface ModelPropsHandles {
   /** Gate and spawn bed have each either been placed or reported failed. */
   startupReady: Promise<void>;
   /** Every placement has either landed or reported its own failure. */
   allReady: Promise<void>;
+  /**
+   * The slab of every ajar door leaf (`leaf` rows), as boxes stepped along it. Filled as the models land.
+   *
+   * These are Daayan's, not the player's. The player gets no collider on a leaf standing ajar in its
+   * opening (see ModelPlacement.leaf for why: it would wall off the rooms), so nothing in `aabbs` stops
+   * a body walking through the slab. She has no eye to keep out of it and a narrower body, so for her the
+   * leaf is a wall and the gap beside it is the way through.
+   */
+  leafSolids: readonly AABB[];
   /**
    * Pay every placed model's first-draw cost now, behind the title screen, instead of at the moment
    * the player walks into it. See the comment on the implementation for what that cost is and why the
@@ -2252,6 +2318,19 @@ const SHELL_COLOUR = 0x4a4a52;
  * to alphanumerics means the placement data can be written from what the file says.
  */
 const tag = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/**
+ * The node under `root` whose name equals `name`, compared on letters and digits only (see tag).
+ * For attaching a prop to one moving part of a furniture model, so it rides that part's clip.
+ */
+export function findNode(root: Object3D, name: string): Object3D | null {
+  const want = tag(name);
+  let hit: Object3D | null = null;
+  root.traverse((o) => {
+    if (hit === null && tag(o.name) === want) hit = o;
+  });
+  return hit;
+}
 
 /** See ModelPlacement.drop. Returns how many subtrees went, for the caller to sanity-check against. */
 function prune(root: Object3D, drop: string[]): number {
@@ -2675,6 +2754,7 @@ export function installModels(
   group.name = 'models';
   scene.add(group);
   const placed: Placed[] = [];
+  const leafSolids: AABB[] = [];
   /** True only inside warm(), which needs the cull to stop fighting it. See there. */
   let warming = false;
   /** Measured top of each placed model, for entries that stand on one. */
@@ -2766,6 +2846,8 @@ export function installModels(
         // the whole root, since a `leaf` row is all leaf — and held, not pushed into `aabbs`, because
         // this is a keep-out for the eye alone. See ModelPlacement.leaf.
         const keep = p.leaf !== undefined ? leafBoxes([root], p.leaf) : undefined;
+        // And the finer trace of the same slab for Daayan's body. See `ModelPropsHandles.leafSolids`.
+        if (p.leaf !== undefined) leafSolids.push(...leafBoxes([root], LEAF_SOLID_SEGS));
         const entry: Placed = { root, centre: new Vector3(p.x, floor + box.height / 2, p.z) };
         if (keep !== undefined) entry.leafKeep = keep;
         if (p.shadow !== undefined) {
@@ -2803,6 +2885,7 @@ export function installModels(
   return {
     startupReady,
     allReady,
+    leafSolids,
     /**
      * Link every shader and upload every texture once, before the player can move.
      *

@@ -7,7 +7,7 @@
  * rewired, and they are all testable with fakes.
  */
 
-import { DaayanKill, KILL_TIMING, type KillDeps, type Point3 } from '../src/ai/DaayanKill.js';
+import { DaayanKill, KILL_TIMING, BED_KILL_TIMING, type KillDeps, type Point3 } from '../src/ai/DaayanKill.js';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = ''): void {
@@ -52,6 +52,15 @@ class FakeAI {
     return this.eye;
   }
   beginKill(anchor: Point3, yaw: number): boolean {
+    return this.begin(anchor, yaw);
+  }
+  beginBedKill(anchor: Point3, yaw: number): boolean {
+    return this.begin(anchor, yaw);
+  }
+  getKillLookTarget(): Point3 {
+    return this.eye;
+  }
+  private begin(anchor: Point3, yaw: number): boolean {
     if (!this.allow) return false;
     this.began = true;
     this.anchor = { ...anchor };
@@ -193,6 +202,33 @@ function step(kill: DaayanKill, seconds: number): void {
   check('reset restores the HUD', !h.hud.cinematic);
   check('reset clears the FX', h.fx.resets === 1);
   check('reset releases the player', !h.player.locked);
+}
+
+// --- Under-bed: fixed pocket, inverted head, delayed sword hit ---------------
+{
+  const h = harness();
+  h.player.pos = { x: 0, y: 0.27, z: 0 };
+  check('under-bed start uses its own clip', h.kill.start(true, 'under-bed'));
+  check('under-bed mode is exposed', h.kill.getMode() === 'under-bed');
+  const a = h.ai.anchor;
+  const dist = a ? Math.hypot(a.x, a.z) : -1;
+  check('under-bed anchor is 1.05 m from the pocket', Math.abs(dist - 1.05) < 1e-6, `${dist}`);
+  const original = { ...h.player.pos };
+
+  // Simulate the real rig's animated head dropping after the mixer tick.
+  h.ai.eye = { x: 0, y: 0.65, z: -1.05 };
+  step(h.kill, 1);
+  const last = h.player.looks[h.player.looks.length - 1];
+  check('camera follows the inverted head', Math.abs(last.pitch - Math.atan2(0.38, 1.05)) < 1e-6,
+    `pitch ${last.pitch}`);
+  check('player remains under the bed', h.player.pos.x === original.x &&
+    h.player.pos.y === original.y && h.player.pos.z === original.z);
+  check('there is no standing left-hand grab beat', h.camera.rx === 0 && h.camera.ry === 0 && h.camera.rz === 0);
+  check('sword waits for the climb and inverted peek', h.fx.flashes === 0);
+  step(h.kill, BED_KILL_TIMING.HIT - 1 + 0.02);
+  check('under-bed sword hits once', h.fx.flashes === 1, `${h.fx.flashes}`);
+  step(h.kill, BED_KILL_TIMING.END - BED_KILL_TIMING.HIT + 0.05);
+  check('under-bed finish respawns once', h.counts().respawns === 1 && h.counts().deaths === 0);
 }
 
 // --- Missing clip fallback --------------------------------------------------

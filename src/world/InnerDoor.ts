@@ -27,6 +27,7 @@
  */
 
 import { Box3, Group, Vector3, type Object3D } from 'three';
+import { markDoorPiece, type NpcDoor } from '@/game/DoorPieces';
 import { UPPER_INNER, UP_Y } from '@/world/HouseRooms';
 import type { AABB, FPController } from '@/player/FPController';
 import type { InteractionSystem } from '@/game/Interaction';
@@ -59,13 +60,13 @@ export interface InnerDoorDeps {
  * placement hook, which is the first moment the fit's scale and yaw are on the root and so the first
  * moment the leaf's world box means anything.
  */
-export function armInnerDoor(root: Object3D, deps: InnerDoorDeps): void {
+export function armInnerDoor(root: Object3D, deps: InnerDoorDeps): NpcDoor | null {
   const parts = root.children.filter((c) => c.name !== 'inner-door.pivot');
   if (parts.length === 0) {
     // An empty file here would seal the flat again, which is the bug this whole cut was made to fix.
     // So say so and leave the blocker off: an open hole is worse-looking and better than a dead end.
     deps.onError(new Error('door-inner.glb arrived with no children'), 'inner-door:leaf');
-    return;
+    return null;
   }
 
   root.updateWorldMatrix(true, true);
@@ -86,7 +87,7 @@ export function armInnerDoor(root: Object3D, deps: InnerDoorDeps): void {
 
   // One box filling the opening, held by reference, exactly as the flat's front door and the gate do:
   // a swinging leaf has no collider of its own, and splicing the controller's shared array is worse.
-  const block = aabbOf(UPPER_INNER.x, UP_Y, UPPER_INNER.z, 0.14, UPPER_INNER.half, UPPER_INNER.top);
+  const block = markDoorPiece(aabbOf(UPPER_INNER.x, UP_Y, UPPER_INNER.z, 0.14, UPPER_INNER.half, UPPER_INNER.top), 'block');
   deps.aabbs.push(block);
 
   // And the leaf's own keep-out, which is the part that was missing. `block` fills the opening, so
@@ -139,32 +140,40 @@ export function armInnerDoor(root: Object3D, deps: InnerDoorDeps): void {
     });
   };
 
+  /** Swing the door open. Shared by the player's hand and by Daayan; `announce` is the player's toast. */
+  const openDoor = (announce: boolean): void => {
+    if (busy || open) return;
+    busy = true;
+    open = true;
+    // Dropped below the world rather than removed: FPController ignores boxes that end under the
+    // player's feet, and the array is shared.
+    block.minY = -60;
+    block.maxY = -59.8;
+    deps.tween(OPEN_TIME, (k) => {
+      pivot.rotation.y = shut + k * OPEN_ANGLE;
+      const landed = follow();
+      if (k >= 1) {
+        busy = false;
+        if (!landed) settle();
+      }
+    });
+    if (announce) deps.toast('The door swings back, and the rest of the flat opens up.');
+  };
+
   deps.interact.add({
     id: 'upper.inner-door',
     pos: new Vector3(UPPER_INNER.x, UP_Y + 1.2, UPPER_INNER.z),
     reach: 2.2,
+    radius: 0.9,
     label: () => (busy ? null : open ? 'Close the door' : 'Push the door open'),
     onUse: () => {
       if (busy) return;
-      busy = true;
-      open = !open;
-
-      if (open) {
-        // Dropped below the world rather than removed: FPController ignores boxes that end under the
-        // player's feet, and the array is shared.
-        block.minY = -60;
-        block.maxY = -59.8;
-        deps.tween(OPEN_TIME, (k) => {
-          pivot.rotation.y = shut + k * OPEN_ANGLE;
-          const landed = follow();
-          if (k >= 1) {
-            busy = false;
-            if (!landed) settle();
-          }
-        });
-        deps.toast('The door swings back, and the rest of the flat opens up.');
+      if (!open) {
+        openDoor(true);
         return;
       }
+      busy = true;
+      open = false;
 
       // Closing. The blocker goes back only once the leaf has finished travelling, because until then
       // the doorway is still the thing the player is walking through.
@@ -180,4 +189,6 @@ export function armInnerDoor(root: Object3D, deps: InnerDoorDeps): void {
       deps.toast('You swing it shut, and the corridor clears.');
     },
   });
+
+  return { block, open: () => openDoor(false) };
 }

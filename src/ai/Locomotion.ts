@@ -51,6 +51,11 @@ export class Locomotion {
   readonly state: LocomotionState;
   /** Set while she is deliberately stationary — a patrol dwell, or a search pause. */
   private holding = false;
+  /**
+   * Moves `position` to (x, z), stopping at colliders. Unset, she moves freely, which is what the
+   * checks that drive `Locomotion` on its own want. DaayanAI installs the real one.
+   */
+  collide: ((position: Vec3, toX: number, toZ: number) => void) | null = null;
   /** Where she wants to look, as an absolute yaw. Null means "look along the movement direction". */
   private wantLookYaw: number | null = null;
   private wantLookPitch = 0;
@@ -217,8 +222,16 @@ export class Locomotion {
     const travel = Math.hypot(vx, vz) * dt;
     const remaining = desired ? Math.hypot(desired.x - st.position.x, desired.z - st.position.z) : 0;
     const factor = desired && travel > remaining && travel > 1e-6 ? remaining / travel : 1;
-    st.position.x += vx * dt * factor;
-    st.position.z += vz * dt * factor;
+    const toX = st.position.x + vx * dt * factor;
+    const toZ = st.position.z + vz * dt * factor;
+    // Her body is not allowed to end the step inside a collider, whatever the path asked for. The route
+    // is a plan made from a grid baked earlier; this is the check against the world as it is now.
+    if (this.collide) {
+      this.collide(st.position, toX, toZ);
+    } else {
+      st.position.x = toX;
+      st.position.z = toZ;
+    }
 
     // --- Turn the body toward the movement direction, rate-limited. ---
     // Only while actually moving: standing still she keeps facing wherever she was, which is what lets

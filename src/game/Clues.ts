@@ -21,8 +21,11 @@ import type { NoteDoc } from '@/ui/NoteOverlay';
  * Where the hidden door can be cracked, in the HUD's coordinates: metres from the spot the player
  * wakes on (0 0 0), y counted from the floor under the feet. The almirah note gives exactly these
  * numbers. x may be off by one either way (the nook is narrow on z but long on x); y and z must match.
+ *
+ * Absolute spot (20, 0) minus SPAWN (6, 15) in HouseRooms. The post-it model note-coords.glb has the
+ * same three numbers drawn on it, so changing either spawn or these means redrawing that texture.
  */
-export const HIDDEN_DOOR_COORDS = { x: 27, y: 2, z: -9 } as const;
+export const HIDDEN_DOOR_COORDS = { x: 14, y: 2, z: -15 } as const;
 
 /** The basement screen's digital lock. Written on the last page of the father's diary. */
 export const SCREEN_CODE = '2709';
@@ -71,21 +74,6 @@ export const CLUES: Record<string, ClueSpec> = {
     },
   },
 
-  'living.ledger': {
-    prompt: 'Read the ledger',
-    raises: 'SUSPICIOUS',
-    doc: {
-      title: 'A household ledger',
-      sub: 'Living room, open on the side table',
-      style: 'book',
-      lines: [
-        'Columns ruled by hand: NAME. ROOM. ARRIVED. SETTLED.',
-        'Eleven entries. Every one has a name, a room, and a date of arrival in careful copperplate.',
-        'The SETTLED column is filled in for all eleven. It does not contain dates. It contains the word yes.',
-      ],
-    },
-  },
-
   'living.mantel': {
     prompt: 'Look at the photographs',
     raises: 'DISTURBING',
@@ -98,21 +86,6 @@ export const CLUES: Record<string, ClueSpec> = {
         'Four photographs in four frames, and the frames are the only way to date them: pressed tin, then painted wood, then cheap steel, then plastic.',
         'The same woman stands in all four. In the tin frame she is standing beside a horse.',
         'She has not changed. Not aged badly, not aged well. The photographs have aged. She has not.',
-      ],
-    },
-  },
-
-  'living.list': {
-    prompt: 'Read the list',
-    raises: 'SUSPICIOUS',
-    doc: {
-      title: 'A shopping list',
-      sub: 'Living room, pinned beside the window',
-      style: 'note',
-      lines: [
-        'Flour. Lamp oil, two tins. Nails, the long ones.',
-        'Lye. As much as they will sell.',
-        'Something for the cellar smell. It is worse in the warm weather and I am tired of opening the window.',
       ],
     },
   },
@@ -173,7 +146,6 @@ export const CLUES: Record<string, ClueSpec> = {
     firstToast: 'Start with the big almirah on this floor.',
     doc: {
       title: "A note in your father's hand",
-      sub: 'Folded small, at the back of the drawer',
       style: 'note',
       lines: [
         'If you are reading this, the prediction of that saint was right, and you have really reached here.',
@@ -189,7 +161,7 @@ export const CLUES: Record<string, ClueSpec> = {
     prompt: 'Look at the photograph',
     doc: {
       title: 'An old photograph',
-      sub: 'In the other half of the drawer',
+      sub: 'In the cabinet, behind the little door',
       style: 'photo',
       lines: [
         'A young woman laughing, holding a small boy up to the camera. The boy has your eyes.',
@@ -205,13 +177,8 @@ export const CLUES: Record<string, ClueSpec> = {
     firstToast: `Go to X ${HIDDEN_DOOR_COORDS.x}, Y ${HIDDEN_DOOR_COORDS.y}, Z ${HIDDEN_DOOR_COORDS.z}.`,
     doc: {
       title: 'A scrap of paper',
-      sub: 'Tucked into the almirah door',
       style: 'note',
-      lines: [
-        `X ${HIDDEN_DOOR_COORDS.x}    Y ${HIDDEN_DOOR_COORDS.y}    Z ${HIDDEN_DOOR_COORDS.z}`,
-        'Count from where you woke up. Stand on this spot and the wall will open for you.',
-        'Upstairs, past the door she never uses.',
-      ],
+      lines: [`X ${HIDDEN_DOOR_COORDS.x}    Y ${HIDDEN_DOOR_COORDS.y}    Z ${HIDDEN_DOOR_COORDS.z}`],
     },
   },
 
@@ -229,13 +196,12 @@ export const CLUES: Record<string, ClueSpec> = {
       sub: 'The hidden room, inside the wardrobe',
       style: 'diary',
       lines: [
-        'WHO YOU ARE. You are my son. The woman in this house is your stepmother. I married her after your mother was gone, and I did not know what she was.',
+        'You are my son. The woman in this house is your stepmother. I married her after your mother was gone, and I did not know what she was.',
         'WHY SHE WANTS YOU. Her own son died years ago. She is trying to bring him back. Her ritual needs a bali: the death of a male of this family. That is you.',
         'YOUR MOTHER. She did not die of fever, as I told you. She saw the ritual and tried to run away with you. That woman caught her on the stairs. Your mother held on to you until the end. I could not bury her. She is here, beside this diary.',
         'WHAT YOU MUST DO. The boy’s coffin is behind the paper screen in the basement. Open it. The last key of the main door lies with his bones. Then burn the coffin with your lantern, so his soul can rest and her ritual dies with him.',
         'Then take all three keys to the main door and run. Do not stop.',
         'The first key is here with this diary.',
-        `LAST PAGE. The lock on the screen: ${SCREEN_CODE}. The day your mother died.`,
       ],
     },
   },

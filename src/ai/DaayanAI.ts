@@ -16,7 +16,7 @@
  * §26 requires a debug mode, which lives in Debug.ts and reads this object's state.
  */
 
-import type { Object3D } from 'three';
+import type { Object3D, SkinnedMesh } from 'three';
 import { AnimationMixer, LoopOnce, Vector3 } from 'three';
 import { globalBus } from '@/core/EventBus';
 import type { AABB } from '@/player/FPController';
@@ -32,6 +32,8 @@ import { SearchPlanner } from './Search';
 import { StateMachine, type AIContext, type DaayanState, type TransitionReason } from './StateMachine';
 import { buildStates } from './States';
 import { Locomotion, profileFor } from './Locomotion';
+import { moveBody } from './BodyCollision';
+import { isShut, type NpcDoor } from '@/game/DoorPieces';
 import { DaayanDebug, type DebugInfo } from './Debug';
 
 /**
@@ -48,7 +50,14 @@ const v = (x: number, y: number, z: number): Vec3 => new Vector3(x, y, z);
 export interface HidingSpotRef {
   id: string;
   position: Vec3;
+  /** Optional for older test fixtures and non-bed search points. */
+  kind?: 'bed' | 'wardrobe';
 }
+
+/** A standing lady can reach beneath a bed without passing her eye-to-eye attack test. */
+export const BED_CATCH_RANGE = 1.7;
+/** Close-range discovery after the hide; a witnessed entry uses her full vision range. */
+const BED_NOTICE_RANGE = 6;
 
 export interface DaayanAIDeps {
   /** Her model root, once the async placement has landed. Null until then. */
@@ -63,6 +72,17 @@ export interface DaayanAIDeps {
   floors: Parameters<typeof NavGrid.bake>[0];
   /** Hiding spots the search should know about. */
   hidingSpots: readonly HidingSpotRef[];
+  /**
+   * Sealed backing for the walls an imported facing draws, which are not in `obstacles` until that
+   * model's own colliders arrive. She needs them from the first frame: see `BuiltHouse.structural`.
+   */
+  structural?: readonly AABB[];
+  /**
+   * Slabs of ajar door leaves, a live array that fills as the models land. Not in `obstacles`, because
+   * the player must walk past an ajar leaf unobstructed-by-box (see ModelPlacement.leaf). For her they
+   * are walls: the half-open doorway is passable only through the gap beside the leaf.
+   */
+  extraSolids?: readonly AABB[];
   /** Where she starts, and which way she faces. */
   start: { position: Vec3; yaw: number };
   /** Difficulty preset. */
@@ -106,6 +126,9 @@ export interface DaayanAIDeps {
  */
 const CLIP_REFERENCE_SPEED = 1.05;
 
+/** How close she must be to a shut door of hers, in metres from its blocker, before she opens it. */
+const DOOR_OPEN_RANGE = 1.1;
+
 /** How long a displacement window lasts for stuck detection, in seconds. */
 const STUCK_WINDOW = 1.0;
 /** Below this average speed, over a whole window, she counts as wedged rather than slow. */
@@ -144,8 +167,17 @@ export class DaayanAI {
    */
   private killAction: import('three').AnimationAction | null = null;
   private killClip: import('three').AnimationClip | null = null;
+  private bedKillAction: import('three').AnimationAction | null = null;
+  private bedKillClip: import('three').AnimationClip | null = null;
+  private killMode: 'standing' | 'under-bed' = 'standing';
+  /** Original per-mesh culling flags, held only while a close-up kill owns the rig. */
+  private killCulling: { mesh: Object3D; was: boolean }[] = [];
   /** While true, the AI does nothing but advance the mixer; the sequence owns camera and timing. */
   private killing = false;
+  /** The bed currently occupied by the player, whether or not she saw the entry. */
+  private activeBedSpot: HidingSpotRef | null = null;
+  /** Non-null only when she actually witnessed the entry or later looked into the bed. */
+  private bedPursuit: HidingSpotRef | null = null;
 
   /** Shared context object, rewritten each tick rather than reallocated. */
   private readonly ctx: AIContext;
@@ -244,8 +276,8 @@ export class DaayanAI {
     };
 
     // Navigation is baked once from the same data the player walks on, so the two cannot disagree.
-    this.grid = NavGrid.bake(deps.floors, deps.obstacles);
-    this.obstacles = new ObstacleGrid(deps.obstacles);
+    this.grid = NavGrid.bake(deps.floors, this.worldBoxes());
+    this.obstacles = new ObstacleGrid(this.worldBoxes());
     this.vision = new VisionSystem(this.cfg, this.obstacles);
     this.hearing = new HearingSystem(this.cfg, this.obstacles);
     this.memory = new Memory(this.cfg);
@@ -253,6 +285,13 @@ export class DaayanAI {
     this.planner = new SearchPlanner(this.cfg, this.grid, this.patrol, deps.hidingSpots);
     this.fsm = new StateMachine(buildStates(this.cfg, this.patrol, this.planner), 'IDLE');
     this.loco = new Locomotion(this.cfg, deps.start.position, deps.start.yaw);
+    // Her body stops at colliders, whatever the route says. `deps.obstacles` is the live array, so
+    // models and doors that arrive after construction are respected from the moment they exist.
+    const bodySets: (readonly AABB[])[] = [deps.obstacles, deps.structural ?? [], deps.extraSolids ?? []];
+    this.loco.collide = (pos, toX, toZ) => {
+      const floor = this.grid.heightAtWorld(toX, toZ);
+      moveBody(pos, toX, toZ, bodySets, Number.isFinite(floor) ? floor : pos.y);
+    };
 
     this.awake = !this.cfg.wakeOnTrigger;
     this.lastPosition = v(deps.start.position.x, deps.start.position.y, deps.start.position.z);
@@ -329,7 +368,7 @@ export class DaayanAI {
     const offHidden = globalBus.on('player:hidden', (e) => {
       // Hiding is a first-class signal: it changes what she can see immediately, and the search
       // behaviour uses it to know that a spot is worth checking.
-      this.setPlayerHidden(e.hidden);
+      this.notePlayerHiding(e.hidden, e.spotId);
     });
     this.unsubs.push(offHidden);
 
@@ -426,10 +465,13 @@ export class DaayanAI {
    * governs whether the *first* noise wakes her, which is the scene's business via `canRoam`.
    */
   resetToStart(): void {
+    this.restoreKillCulling();
     // A reset can land while the kill clip is still clamped (begin-again on the death card). Stop it
     // here as well as in endKill: resetToStart must leave her in the walk whatever called it.
     this.killing = false;
+    this.killMode = 'standing';
     this.killAction?.stop();
+    this.bedKillAction?.stop();
     if (this.clipAction) {
       this.clipAction.reset();
       this.clipAction.setEffectiveWeight(1);
@@ -458,6 +500,9 @@ export class DaayanAI {
     this.directionChangedAt = -Infinity;
     this.attackerLatched = false;
     this.catchRecoveryUntil = 0;
+    this.activeBedSpot = null;
+    this.bedPursuit = null;
+    this.hiddenFlag = false;
 
     this.stuckWindow = 0;
     this.stuckMoved = 0;
@@ -482,6 +527,24 @@ export class DaayanAI {
     return this.killAction !== null;
   }
 
+  setBedKillClip(clip: import('three').AnimationClip): void {
+    this.bedKillClip = clip;
+    this.ensureBedKillAction();
+  }
+
+  hasBedKillClip(): boolean {
+    return this.bedKillAction !== null;
+  }
+
+  /** The inverted head, rather than her standing eye height, for the under-bed camera. */
+  getKillLookTarget(): Vec3 {
+    if (this.killMode === 'under-bed' && this.root) {
+      const head = this.root.getObjectByName('CC_Base_Head_038');
+      if (head) return head.getWorldPosition(new Vector3());
+    }
+    return this.loco.eye();
+  }
+
   isKilling(): boolean {
     return this.killing;
   }
@@ -495,11 +558,35 @@ export class DaayanAI {
    * cannot be interrupted by a new sighting.
    */
   beginKill(anchor: { x: number; y: number; z: number }, yaw: number): boolean {
+    return this.startKill(anchor, yaw, 'standing');
+  }
+
+  beginBedKill(anchor: { x: number; y: number; z: number }, yaw: number): boolean {
+    return this.startKill(anchor, yaw, 'under-bed');
+  }
+
+  private startKill(
+    anchor: { x: number; y: number; z: number },
+    yaw: number,
+    mode: 'standing' | 'under-bed',
+  ): boolean {
     if (!this.root || !this.mixer || !this.clipAction) return false;
     this.ensureKillAction();
-    if (!this.killAction) return false;
+    this.ensureBedKillAction();
+    const action = mode === 'under-bed' ? this.bedKillAction : this.killAction;
+    if (!action) return false;
 
     this.killing = true;
+    this.killMode = mode;
+    this.restoreKillCulling();
+    this.root.traverse((object) => {
+      const mesh = object as SkinnedMesh;
+      if (!mesh.isSkinnedMesh) return;
+      this.killCulling.push({ mesh, was: mesh.frustumCulled });
+      // The head and hair are separate skinned meshes with bind-pose bounds. During the bedside
+      // inversion their animated vertices enter the low camera while those stale bounds stay outside.
+      mesh.frustumCulled = false;
+    });
     this.attackerLatched = true;
     this.catchRecoveryUntil = this.now + this.cfg.catchRecovery;
     this.loco.place(v(anchor.x, anchor.y, anchor.z), yaw);
@@ -507,15 +594,19 @@ export class DaayanAI {
     this.pathIndex = 0;
     this.pathTarget = null;
     this.pathFailed = false;
+    this.bedPursuit = null;
+    this.activeBedSpot = null;
 
     this.root.position.set(anchor.x, anchor.y, anchor.z);
     this.root.rotation.y = yaw;
 
+    this.killAction?.stop();
+    this.bedKillAction?.stop();
     this.clipAction.fadeOut(0.1);
-    this.killAction.reset();
-    this.killAction.setEffectiveWeight(1);
-    this.killAction.fadeIn(0.1);
-    this.killAction.play();
+    action.reset();
+    action.setEffectiveWeight(1);
+    action.fadeIn(0.1);
+    action.play();
     return true;
   }
 
@@ -523,13 +614,21 @@ export class DaayanAI {
   endKill(): void {
     if (!this.killing) return;
     this.killing = false;
-    this.killAction?.fadeOut(0.2);
+    this.restoreKillCulling();
+    const action = this.killMode === 'under-bed' ? this.bedKillAction : this.killAction;
+    action?.fadeOut(0.2);
     if (this.clipAction) {
       this.clipAction.reset();
       this.clipAction.setEffectiveWeight(1);
       this.clipAction.fadeIn(0.2);
       this.clipAction.play();
     }
+  }
+
+  /** Restore the ordinary culling policy as soon as the close-up releases the rig. */
+  private restoreKillCulling(): void {
+    for (const { mesh, was } of this.killCulling) mesh.frustumCulled = was;
+    this.killCulling.length = 0;
   }
 
   private ensureKillAction(): void {
@@ -543,6 +642,18 @@ export class DaayanAI {
     // DaayanKill matches these two numbers.
     action.timeScale = 0.5;
     this.killAction = action;
+  }
+
+  private ensureBedKillAction(): void {
+    if (this.bedKillAction || !this.bedKillClip || !this.mixer) return;
+    const action = this.mixer.clipAction(this.bedKillClip);
+    action.setLoop(LoopOnce, 1);
+    action.clampWhenFinished = true;
+    action.enabled = true;
+    // Two authored seconds become four wall-clock seconds: climb, inverted peek, then the sword
+    // impact at clip time 1.25 s / wall time 2.5 s (BED_KILL_TIMING).
+    action.timeScale = 0.5;
+    this.bedKillAction = action;
   }
 
   /** Her current state name, for the HUD and the debug overlay. */
@@ -707,6 +818,12 @@ export class DaayanAI {
     if (doPerceive) {
       this.sincePerception = 0;
       this.perceive(perceptionInterval);
+      // Hiding is not invisibility when she walks up and looks into the bed. This is deliberately
+      // limited to the active bed, close range, her view cone and an unobstructed sightline.
+      if (this.hiddenFlag && this.activeBedSpot && !this.bedPursuit &&
+          this.canSeeBed(this.activeBedSpot, BED_NOTICE_RANGE)) {
+        this.startBedPursuit(this.activeBedSpot);
+      }
     }
 
     // --- Build the context the FSM reads. ---
@@ -714,8 +831,15 @@ export class DaayanAI {
 
     // --- Let the FSM run, then act on what it asked for. ---
     // Ticked with `step`, so a state's own timers (dwells, pauses, deadlines) advance by the world time
-    // that actually passed rather than by one frame's worth.
-    const directive = this.fsm.tick(this.ctx, step);
+    // that actually passed rather than by one frame's worth. A witnessed bed hide is explicit evidence:
+    // ordinary hidden-player perception must not talk her out of walking to the bed she just saw used.
+    const pursuingBed = this.hiddenFlag ? this.bedPursuit : null;
+    const directive = pursuingBed
+      ? {
+          destination: v(pursuingBed.position.x, pursuingBed.position.y, pursuingBed.position.z),
+          lookAt: this.ctx.playerEye,
+        }
+      : this.fsm.tick(this.ctx, step);
 
     // --- React to a stun request from the player side. ---
     if (this.ctx.stunnedThisTick) {
@@ -752,12 +876,19 @@ export class DaayanAI {
 
 
     // --- Movement is continuous. ---
-    const profile = profileFor(this.cfg, this.fsm.current);
+    const profile = profileFor(this.cfg, pursuingBed ? 'CHASE' : this.fsm.current);
     const seek = this.pathIndex < this.path.length ? this.currentPathPoint() : null;
     // `Locomotion.update` steers toward a world point; `currentPathPoint` yields a nav cell, which is
     // the same thing with a cell height. Converted rather than cast so the height survives.
     // `step`, not `dt`: in the far tier this is the whole interval since she last moved.
+    // Before she moves, so the door is already swinging on the step that would have reached it.
+    this.openDoorsAhead();
     this.loco.update(seek ? v(seek.x, seek.y, seek.z) : null, profile, step);
+
+    // Eye-to-eye range cannot catch a player whose eyes are 27 cm above the floor. Once she has
+    // genuinely discovered the bed, use same-storey horizontal reach instead.
+    this.checkBedCatch();
+    if (this.killing) return;
 
     // --- Gaze follows the directive. ---
     if (directive.lookAt) {
@@ -774,6 +905,60 @@ export class DaayanAI {
     // --- Animation and pose. ---
     this.syncModel();
     this.debug?.update(this.getDebugInfo(), dt);
+  }
+
+  /** Every box she must treat as a wall right now: the live world plus the sealed wall backing. */
+  private worldBoxes(): AABB[] {
+    return [...this.deps.obstacles, ...(this.deps.structural ?? []), ...(this.deps.extraSolids ?? [])];
+  }
+
+  /**
+   * Bake her world again from the colliders that exist now.
+   *
+   * Her grid is first baked in the constructor, before any imported model has landed, so furniture, the
+   * faced walls and the wardrobes are not in it: she would path through a bed and "see" through a closet.
+   * The scene calls this once the models have settled. Everything that holds the grid or the obstacle
+   * index holds it by reference, so rebaking in place is enough; only the waypoints, which cache their
+   * resolved cell, have to be resolved again.
+   */
+  refreshWorld(): void {
+    const boxes = this.worldBoxes();
+    this.grid.rebake(this.deps.floors, boxes);
+    this.obstacles.rebuild(boxes);
+    this.patrol.refresh(this.grid);
+    // Her current route was planned on the old grid.
+    this.path = [];
+    this.pathIndex = 0;
+    this.pathTarget = null;
+    this.sinceRepath = Infinity;
+  }
+
+  private readonly npcDoors: NpcDoor[] = [];
+
+  /**
+   * Tell her a door is hers to open. Without this a shut door is simply a wall to her body (see
+   * BodyCollision), which is right for the ritual screen and the hidden door and wrong for an ordinary
+   * interior door she would otherwise stand in front of forever.
+   */
+  registerDoor(door: NpcDoor): void {
+    this.npcDoors.push(door);
+  }
+
+  /** Open any registered door she is walking up to. Cheap: a handful of doors, one distance each. */
+  private openDoorsAhead(): void {
+    if (this.npcDoors.length === 0) return;
+    const p = this.loco.state.position;
+    for (const door of this.npcDoors) {
+      if (!isShut(door)) continue;
+      const b = door.block;
+      // Same storey: the blocker's own band must reach her feet.
+      if (b.maxY < p.y + 0.1 || b.minY > p.y + 1.9) continue;
+      const dx = Math.max(b.minX - p.x, 0, p.x - b.maxX);
+      const dz = Math.max(b.minZ - p.z, 0, p.z - b.maxZ);
+      // Past the 0.28 m her body stops at, with a stride of room so the leaf is already moving when she
+      // arrives instead of her standing at a shut door waiting for it.
+      if (dx * dx + dz * dz < DOOR_OPEN_RANGE * DOOR_OPEN_RANGE) door.open();
+    }
   }
 
   /** Run one perception sample and fold the results into memory. */
@@ -1080,13 +1265,14 @@ export class DaayanAI {
       const clips = this.deps.getClips();
       const clip = clips[0];
       if (clip) {
-        // A dedicated mixer, separate from ModelProps' own, so driving `timeScale` from velocity here
-        // cannot interfere with the distance cull that stops ModelProps evaluating a clip nobody sees.
+        // Her sole mixer: ModelProps places the rig but deliberately has no clip on her row. Two
+        // mixers sharing these bones can overwrite a clamped kill pose between AI ticks.
         this.mixer = new AnimationMixer(r);
         this.clipAction = this.mixer.clipAction(clip);
         this.clipAction.play();
       }
       this.ensureKillAction();
+      this.ensureBedKillAction();
     }
     if (!this.mixer || !this.clipAction) return;
 
@@ -1148,13 +1334,72 @@ export class DaayanAI {
   /** Called by the hiding system's listener to keep the hidden flag current. */
   setPlayerHidden(hidden: boolean): void {
     this.hiddenFlag = hidden;
+    if (!hidden) {
+      this.activeBedSpot = null;
+      this.bedPursuit = null;
+    }
+  }
+
+  /** Resolve the event's spot id and remember only what she could actually see. */
+  private notePlayerHiding(hidden: boolean, spotId: string): void {
+    this.setPlayerHidden(hidden);
+    if (!hidden || !this.cfg.enabled) return;
+    const spot = this.deps.hidingSpots.find((s) => s.id === spotId) ?? null;
+    this.activeBedSpot = spot?.kind === 'bed' ? spot : null;
+    if (this.activeBedSpot && this.canSeeBed(this.activeBedSpot, this.cfg.visionRange)) {
+      this.startBedPursuit(this.activeBedSpot);
+    }
+  }
+
+  /** A sightline to where the standing player vanished, not x-ray knowledge of the low pocket. */
+  private canSeeBed(spot: HidingSpotRef, maxRange: number): boolean {
+    const eye = this.loco.eye();
+    const dx = spot.position.x - eye.x;
+    const dz = spot.position.z - eye.z;
+    if (Math.hypot(dx, dz) > maxRange) return false;
+    // `use` sits 0.48 m above a bed's floor; reconstruct the standing eye the entry came from.
+    const target = v(spot.position.x, spot.position.y + this.cfg.eyeHeight - 0.48, spot.position.z);
+    if (Math.abs(target.y - eye.y) > 2.4) return false;
+    const yaw = Math.atan2(dx, dz);
+    let delta = yaw - this.loco.state.lookYaw;
+    while (delta > Math.PI) delta -= Math.PI * 2;
+    while (delta < -Math.PI) delta += Math.PI * 2;
+    if (Math.abs(delta) > this.cfg.visionFOVDeg * Math.PI / 360) return false;
+    // Low furniture is ignored, just as in normal standing vision; full-height walls still block.
+    return !this.obstacles.blocked(eye, target, true);
+  }
+
+  private startBedPursuit(spot: HidingSpotRef): void {
+    if (!this.awake) {
+      if (this.deps.canRoam?.() === false) return;
+      this.wake();
+    }
+    this.bedPursuit = spot;
+    this.memory.noteSeen(spot.position, this.now, v(0, 0, 0), 1);
+    this.fsm.force('CHASE', this.ctx, 'saw-player');
+  }
+
+  private checkBedCatch(): void {
+    const spot = this.bedPursuit;
+    if (!spot || !this.hiddenFlag || !this.activeBedSpot ||
+        this.attackerLatched || this.inCatchRecovery()) return;
+    const p = this.player.getPosition();
+    const her = this.loco.state.position;
+    if (Math.abs(her.y - this.groundBelowPlayer()) > 1) return;
+    if (Math.hypot(p.x - her.x, p.z - her.z) > BED_CATCH_RANGE) return;
+    if (!this.canSeeBed(spot, BED_CATCH_RANGE + 0.5)) return;
+    this.attackerLatched = true;
+    this.catchRecoveryUntil = this.now + this.cfg.catchRecovery;
+    globalBus.emit('game:caught', undefined);
   }
 
   dispose(): void {
     this.disposed = true;
+    this.restoreKillCulling();
     for (const u of this.unsubs) u();
     this.unsubs.length = 0;
     this.killAction?.stop();
+    this.bedKillAction?.stop();
     this.mixer?.stopAllAction();
     this.debug?.dispose();
   }

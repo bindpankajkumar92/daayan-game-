@@ -44,6 +44,13 @@ export interface HidingHandles {
   /** Arm procedural furniture from its known world box. */
   addBox: (id: string, kind: HidingKind, bounds: Box3) => void;
   isHidden: () => boolean;
+  /** The active pocket's kind, so a bed catch can keep its own cinematic. */
+  getActiveKind: () => HidingKind | null;
+  /**
+   * Clear a pocket without returning the camera to the pre-hide position.
+   * The catch sequence owns the camera and movement lock from this point on.
+   */
+  releaseForCatch: () => void;
   /**
    * Every registered hiding spot, as a usable position and an id.
    *
@@ -58,7 +65,7 @@ export interface HidingHandles {
   dispose: () => void;
 }
 
-const BED_NAMES = new Set(['bed.glb', 'bed-horror.glb', 'bed-old.glb']);
+const BED_NAMES = new Set(['bed.glb', 'bed-horror.glb', 'bed-old.glb', 'bed-old-wake.glb']);
 const WARDROBE_NAMES = new Set(['closet-old.glb']);
 
 /** Eye height under a bed. Low enough to read as underneath, high enough not to z-fight the floor. */
@@ -96,6 +103,15 @@ export function armHiding(deps: HidingDeps): HidingHandles {
         : `linear-gradient(to right,
             rgba(0,0,0,0.98) 0%, rgba(0,0,0,0.88) 42%, rgba(0,0,0,0.28) 48%,
             rgba(0,0,0,0.28) 52%, rgba(0,0,0,0.88) 58%, rgba(0,0,0,0.98) 100%)`;
+  };
+
+  const releaseForCatch = (): void => {
+    const spot = active;
+    if (spot === null) return;
+    active = null;
+    mask.style.display = 'none';
+    // Deliberately no warp and no unlock: the kill camera stays in the bed pocket and remains locked.
+    globalBus.emit('player:hidden', { hidden: false, spotId: spot.id });
   };
 
   const leave = (): void => {
@@ -146,6 +162,8 @@ export function armHiding(deps: HidingDeps): HidingHandles {
       id,
       pos: spot.use,
       reach: spot.reach,
+      // The dot must be on the bed or wardrobe: half its footprint, at least 0.6 m, at most 1.1 m.
+      radius: Math.min(1.1, Math.max(0.6, Math.max(size.x, size.z) * 0.5)),
       label: () => {
         if (active === spot) return 'Leave hiding place';
         if (active !== null) return null;
@@ -177,6 +195,8 @@ export function armHiding(deps: HidingDeps): HidingHandles {
     onPlaced,
     addBox,
     isHidden: () => active !== null,
+    getActiveKind: () => active?.kind ?? null,
+    releaseForCatch,
     getSpots: () => spots.map((s) => ({ id: s.id, kind: s.kind, use: s.use })),
     dispose: () => {
       if (active !== null) leave();

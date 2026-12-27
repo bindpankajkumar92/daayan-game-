@@ -68,7 +68,7 @@ const HINGLISH = new Map<string, string>([
 
   // --- Toasts ---
   ['You wake on the floor of the hall.', 'Tum hall ke farsh par jaagte ho.'],
-  ['You wake on a bed in the dark bedroom.', 'Tum andhere bedroom ke bed par jaagte ho.'],
+  ['You wake on the floor of a dark store room.', 'Tum andhere store room ke farsh par jaagte ho.'],
   ['Three turns. The gate gives.', 'Teen baar ghumao. Gate khul jayega.'],
   ['The last bolt draws back.', 'Aakhri chatakni khul gayi.'],
   ['The candles go out.', 'Mombattiyan bujh gayin.'],
@@ -118,12 +118,17 @@ const HINGLISH = new Map<string, string>([
   ['The cold is real, and the fog is real, and the road is somewhere ahead of you in it.', 'Thand asli hai, dhund asli hai, aur raasta isi mein kahin aage hai.'],
   ['Behind you the house has gone quiet. The twelfth nail is still empty.', 'Tumhare peeche ghar chup ho gaya hai. Baarahvi keel ab bhi khaali hai.'],
   ['Walk', 'CHALO'],
+  ['You escaped. For now.', 'Tu bach gaya. Abhi ke liye.'],
+  ['The twelfth nail is still empty.', 'Baarahvi keel ab bhi khaali hai.'],
+  ['The fog takes the road behind you. The headlight shrinks to a spark ahead.', 'Peeche dhund raaste ko nigal leti hai. Aage headlight ek chhoti si chingari ban jaati hai.'],
+  ['She does not follow. She has never needed to.', 'Wo peecha nahi karti. Usne kabhi zaroorat nahi mehsoos ki.'],
+  ['Ride On', 'CHALTE RAHO'],
 
   // --- Being caught ---
   ['She has you', 'Usne tumhe pakad liya'],
   ['Her hand closes on your wrist and the house goes quiet.', 'Uska haath tumhari kalai par bandh ho jata hai aur ghar chup ho jata hai.'],
   ['Try again', 'Phir se koshish karo'],
-  ['You wake on the bed, and the house has shifted.', 'Tum bistar par jaagte ho, aur ghar badal chuka hai.'],
+  ['You wake on the floor, and the house has shifted.', 'Tum farsh par jaagte ho, aur ghar badal chuka hai.'],
   ['The house keeps you', 'Ghar tumhe rakh leta hai'],
   ['There is nothing left to wake into.', 'Ab jaagne ke liye kuch bacha hi nahi.'],
   ['Begin again', 'Naye sire se shuru karo'],

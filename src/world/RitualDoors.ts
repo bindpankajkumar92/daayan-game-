@@ -56,6 +56,7 @@ import { RITUAL_DOOR } from '@/world/HouseRooms';
 import type { AABB } from '@/player/FPController';
 import type { InteractionSystem } from '@/game/Interaction';
 import { aabbOf } from '@/world/Fixtures';
+import { markDoorPiece } from '@/game/DoorPieces';
 
 /** The clip the file ships, by name rather than by index, so a re-export that adds one cannot silently swap it. */
 const CLIP_NAME = 'Take 001';
@@ -112,7 +113,7 @@ export function armRitualDoors(
   // exactly as the flat's inner door does it. The shelf's collider used to *slide* 2.1 m instead, which
   // worked because a shelf is one solid; two leaves parting in opposite directions are not, and two
   // boxes chasing an eased clip would only be a second copy of the animation that could disagree with it.
-  const block = aabbOf(RITUAL_DOOR.x, RITUAL_DOOR.bottom, RITUAL_DOOR.z, 0.14, RITUAL_DOOR.half, RITUAL_DOOR.top);
+  const block = markDoorPiece(aabbOf(RITUAL_DOOR.x, RITUAL_DOOR.bottom, RITUAL_DOOR.z, 0.14, RITUAL_DOOR.half, RITUAL_DOOR.top), 'block');
   deps.aabbs.push(block);
 
   const clip = clips.find((c) => c.name === CLIP_NAME) ?? clips[0];
@@ -198,6 +199,7 @@ export function armRitualDoors(
     // the wall behind it.
     pos: new Vector3(-21.6, RITUAL_DOOR.bottom + 1.1, RITUAL_DOOR.z),
     reach: 2.0,
+    radius: 1.0,
     label: () => {
       if (open) return 'Slide the screen shut';
       return (deps.canOpen?.() ?? true) ? 'Slide the screen aside' : 'The screen is locked';

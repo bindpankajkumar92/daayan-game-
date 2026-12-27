@@ -22,6 +22,7 @@
  */
 
 import { Box3, Group, Vector3, type Object3D } from 'three';
+import { markDoorPiece } from '@/game/DoorPieces';
 import { UP_HIDDEN_DOOR, UP_Y } from '@/world/HouseRooms';
 import type { AABB, FPController } from '@/player/FPController';
 import type { GameState } from '@/game/GameState';
@@ -92,13 +93,11 @@ export function armHiddenDoor(root: Object3D, deps: HiddenDoorDeps): void {
 
   // One box filling the opening, held by reference, as every other swinging leaf in the house does:
   // a leaf has no collider of its own, and splicing the controller's shared array is worse.
-  const block = aabbOf(
-    UP_HIDDEN_DOOR.x,
-    UP_Y,
-    UP_HIDDEN_DOOR.z,
-    0.14,
-    UP_HIDDEN_DOOR.half,
-    UP_HIDDEN_DOOR.top,
+  // Marked, but not registered as a door she may open: it waits for the player's coordinates, so for her
+  // it stays a wall until the player has cracked it.
+  const block = markDoorPiece(
+    aabbOf(UP_HIDDEN_DOOR.x, UP_Y, UP_HIDDEN_DOOR.z, 0.14, UP_HIDDEN_DOOR.half, UP_HIDDEN_DOOR.top),
+    'block',
   );
   deps.aabbs.push(block);
 
@@ -124,6 +123,7 @@ export function armHiddenDoor(root: Object3D, deps: HiddenDoorDeps): void {
     id: 'upper.hidden-door',
     pos: lockAnchor,
     reach: 2.2,
+    radius: 0.9,
     label: () => {
       if (busy || open) return null;
       return deps.canCrack() ? 'Crack the hidden door' : 'A solid wall?';

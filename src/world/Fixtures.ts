@@ -29,6 +29,7 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { AABB } from '@/player/FPController';
+import { markDoorPiece } from '@/game/DoorPieces';
 import { makeContactShadowMaterial, makeContactShadowTexture } from '@/world/ContactShadow';
 
 export interface FixtureMats {
@@ -232,7 +233,8 @@ export function trackLeaf(
   segs = 4,
 ): () => boolean {
   const live = leafBoxes(parts, segs);
-  for (const b of live) aabbs.push(b);
+  // Marked as leaf pieces: the player's keep-out, not a wall as far as Daayan's route or body goes.
+  for (const b of live) aabbs.push(markDoorPiece(b, 'leaf'));
   return (): boolean => {
     const next = leafBoxes(parts, segs);
     if (next.length !== live.length) return true;

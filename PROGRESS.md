@@ -1,5 +1,13 @@
 # Daayan — Progress Log
 
+## 2026-11-19 — the ending: all three locks turn into the anime cutscene
+
+The porch walk-out is gone. The moment the third padlock turns, the gate swings open in the dark behind a fade to black, and the game hands over to a video ending — `src/ui/EndingPlayer.ts` — built like the intro's double-`<video>` swapper but ending on black, where the end card lands (`You escaped. For now.` + `Ride On`, which reloads to the menu). Someone else generates the clips; `docs/ending-cutscene-script.md` is their shot list — 8 shots, ~45 s, same anime style, same AADMI/LADY sheets as the intro, the lady always carrying the sword, no dialogue from her.
+
+Wiring: `HouseScene.beginEnding()` locks the player and the HUD, sets `ended` (the catch flow's guard), calls `state.escape()` as before, then plays the clips. A missing or unplayable clip is skipped, never waited on; if the whole `public/assets/video/ending/` package never lands, every shot is skipped and the run still reaches the end card — the ending cannot soft-lock. The DEV handle `__daayan.ending()` stages it without finding keys.
+
+The in-engine road/bike/daayan version was deleted outright; this is strictly the video path the story always implied.
+
 ## 2026-09-16 — every noise-max brings her to the exact spot, wherever she is
 
 The report, with a screenshot: bar full red, overlay `STATE: RETURN_TO_PATROL WHY: search-timeout

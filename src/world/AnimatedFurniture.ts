@@ -5,7 +5,7 @@
  * (opening/closing doors and sliding drawers) using Three.js AnimationMixer.
  */
 
-import { AnimationMixer, LoopOnce, Vector3, type AnimationClip, type AnimationAction, type Object3D } from 'three';
+import { AnimationMixer, Box3, LoopOnce, Vector3, type AnimationClip, type AnimationAction, type Object3D } from 'three';
 import type { InteractionSystem } from '@/game/Interaction';
 
 export interface AnimatedFurnitureDeps {
@@ -73,14 +73,20 @@ export function armAnimatedFurniture(deps: AnimatedFurnitureDeps): AnimatedFurni
     deps.toast(msg);
   };
 
-  const pos = new Vector3();
-  deps.root.getWorldPosition(pos);
-  pos.y += 0.7; // Aim interaction at waist/mid-height
+  // Aim at the middle of the fitted box, not the root's origin: the sources do not share origins, so
+  // the origin can sit well off the visible piece. The dot has to be on the furniture to get a prompt.
+  deps.root.updateWorldMatrix(true, true);
+  const fitted = new Box3().setFromObject(deps.root);
+  const size = fitted.getSize(new Vector3());
+  const pos = fitted.getCenter(new Vector3());
+  pos.y = Math.min(pos.y, fitted.min.y + 0.9);
 
   deps.interact.add({
     id: `furniture.${deps.id}`,
     pos,
     reach: deps.reach ?? 2.4,
+    // Half the footprint plus a hand's width, capped so a big almirah does not swallow the whole room.
+    radius: Math.min(1.1, Math.max(0.4, Math.max(size.x, size.z) * 0.5 + 0.1)),
     label: () => (opened ? (deps.closeLabel ?? 'Close') : (deps.openLabel ?? 'Open')),
     verb: () => 'interact',
     onUse: toggle,

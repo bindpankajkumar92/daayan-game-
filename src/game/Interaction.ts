@@ -1,11 +1,18 @@
 /**
- * Interaction — proximity + view-angle picking for everything the player can use.
+ * Interaction — crosshair picking for everything the player can use.
  *
- * No raycasting. A ray against the merged house geometry would need per-prop meshes kept out of
- * the merge to be hittable, and it fails exactly where players expect it to work: the edge of a
- * note lying flat on a table, a candle behind a chair leg. Distance weighted by how close the
- * thing is to the centre of the screen picks what the player *means* far more reliably, and it
- * costs one dot product per candidate.
+ * An object offers its prompt only while the dot at the centre of the screen is on it. "On it" is
+ * the view ray passing within `radius` metres of the object's grab point (plus a little slack that
+ * grows with distance, so a key across the room does not need pixel aim), and the object being
+ * within `reach`. Standing next to a note and looking at the wall offers nothing.
+ *
+ * No raycasting against meshes. A ray against the merged house geometry would need per-prop
+ * meshes kept out of the merge to be hittable, and it fails exactly where players expect it to
+ * work: the edge of a note lying flat on a table, a candle behind a chair leg. A distance from a
+ * point to a ray costs a dot product per candidate and has no such holes.
+ *
+ * Where several objects are under the dot, the most specific one (smallest radius) wins, so a
+ * note lying in an open drawer beats the drawer it is lying in.
  *
  * Labels are functions, not strings, because what an object offers changes with state: the same
  * lock is "Locked — needs a key", then "Use Brass Key", then nothing at all. Returning null is
@@ -23,6 +30,12 @@ export interface Interactable {
   pos: Vector3;
   /** How close the player must stand, in metres. Default 2.2. */
   reach?: number;
+  /**
+   * How far from the grab point the crosshair may be, in metres, and still count as pointing at
+   * it. Roughly the object's own half-size: 0.15 for a key or a note, 0.5 for a drawer or a
+   * bed, 0.8 for a door. Default 0.5.
+   */
+  radius?: number;
   /** Prompt text, or null when this object currently offers nothing. */
   label: () => string | null;
   /** Action word displayed on the touch button. Defaults to the generic interaction. */
@@ -30,10 +43,10 @@ export interface Interactable {
   onUse: () => void;
 }
 
-/** Half-angle tolerance, as a dot product against the view direction. ~55 degrees. */
-const MIN_FACING = 0.56;
-/** Inside this distance, facing is ignored — you are close enough to be touching it. */
-const TOUCH_RANGE = 0.9;
+/** Aim tolerance when an item states no radius. */
+const DEFAULT_RADIUS = 0.5;
+/** Extra aim tolerance per metre of distance: 3 cm at 1 m, so far objects are not pixel-hunts. */
+const AIM_SLACK_PER_M = 0.03;
 
 export class InteractionSystem {
   private items = new Map<string, Interactable>();
@@ -94,22 +107,26 @@ export class InteractionSystem {
     cam.getWorldDirection(this.fwd);
     let best: Interactable | null = null;
     let bestLabel: string | null = null;
-    let bestScore = Infinity;
+    let bestRadius = Infinity;
+    let bestPerp = Infinity;
 
     for (const it of this.items.values()) {
       this.to.copy(it.pos).sub(cam.position);
       const dist = this.to.length();
       const reach = it.reach ?? 2.2;
       if (dist > reach) continue;
-      const facing = dist < 1e-4 ? 1 : this.to.divideScalar(dist).dot(this.fwd);
-      if (dist > TOUCH_RANGE && facing < MIN_FACING) continue;
+      // Distance from the grab point to the view ray. Behind the camera never counts, however close.
+      const along = this.to.dot(this.fwd);
+      if (along <= 0) continue;
+      const perp = Math.sqrt(Math.max(0, dist * dist - along * along));
+      const radius = it.radius ?? DEFAULT_RADIUS;
+      if (perp > radius + dist * AIM_SLACK_PER_M) continue;
       const label = it.label();
       if (label === null) continue;
-      // Centre-of-screen beats proximity: at equal distance the thing you are looking straight
-      // at wins, which is what stops a note on a desk losing to the desk itself.
-      const score = dist * (1.6 - Math.max(facing, 0));
-      if (score < bestScore) {
-        bestScore = score;
+      // Most specific wins (a note beats the drawer it lies in); equal radii go to the better aim.
+      if (radius < bestRadius || (radius === bestRadius && perp < bestPerp)) {
+        bestRadius = radius;
+        bestPerp = perp;
         best = it;
         bestLabel = label;
       }

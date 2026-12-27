@@ -50,8 +50,21 @@ export const KILL_TIMING = {
   FADE_IN: 0.6,
 } as const;
 
-/** Authored distance from the player's eye to her root. Changing it means re-authoring the clip. */
+/** The two-second climb / inverted bedside peek / stab clip also runs at half speed. */
+export const BED_KILL_TIMING = {
+  LOOK_LOCK: 0.12,
+  HIT: 2.5,
+  BLACK: 3.1,
+  BLACK_FADE: 0.5,
+  END: 3.8,
+  FADE_IN: KILL_TIMING.FADE_IN,
+} as const;
+
+export type KillMode = 'standing' | 'under-bed';
+
+/** Authored distances from the player's eye to her root. */
 const ANCHOR_DISTANCE = 0.65;
+const BED_ANCHOR_DISTANCE = 1.05;
 
 const SHAKE_LIFE = 0.3;
 
@@ -68,6 +81,9 @@ export interface KillAI {
   getPosition(): Point3;
   getEye(): Point3;
   beginKill(anchor: Point3, yaw: number): boolean;
+  beginBedKill(anchor: Point3, yaw: number): boolean;
+  /** Animated head position during the bedside reveal; standing may return her ordinary eye. */
+  getKillLookTarget(): Point3;
 }
 
 export interface KillHud {
@@ -111,6 +127,7 @@ function lerpAngle(from: number, to: number, t: number): number {
 export class DaayanKill {
   private active = false;
   private alive = true;
+  private mode: KillMode = 'standing';
   private elapsed = 0;
   private startYaw = 0;
   private startPitch = 0;
@@ -128,6 +145,10 @@ export class DaayanKill {
     return this.active;
   }
 
+  getMode(): KillMode {
+    return this.mode;
+  }
+
   /** Wall-clock seconds since `start`, for anything that poses her in step with the beat. */
   getElapsed(): number {
     return this.elapsed;
@@ -137,7 +158,7 @@ export class DaayanKill {
    * Begin the beat. Returns false when her kill action is not available (model still loading, clip
    * missing, or already playing), and the caller must use the old instant-catch path instead.
    */
-  start(alive: boolean): boolean {
+  start(alive: boolean, mode: KillMode = 'standing'): boolean {
     if (this.active) return false;
     const { player, ai } = this.deps;
     const p = player.getPosition();
@@ -152,16 +173,19 @@ export class DaayanKill {
       dz = -Math.cos(f.yaw);
       dist = 1;
     }
+    const anchorDistance = mode === 'under-bed' ? BED_ANCHOR_DISTANCE : ANCHOR_DISTANCE;
     const anchor: Point3 = {
-      x: p.x + (dx / dist) * ANCHOR_DISTANCE,
+      x: p.x + (dx / dist) * anchorDistance,
       y: player.getGroundY(),
-      z: p.z + (dz / dist) * ANCHOR_DISTANCE,
+      z: p.z + (dz / dist) * anchorDistance,
     };
     // Her forward is +Z, and she must look at the player.
     const yaw = Math.atan2(p.x - anchor.x, p.z - anchor.z);
-    if (!ai.beginKill(anchor, yaw)) return false;
+    const began = mode === 'under-bed' ? ai.beginBedKill(anchor, yaw) : ai.beginKill(anchor, yaw);
+    if (!began) return false;
+    this.mode = mode;
 
-    const eye = ai.getEye();
+    const eye = mode === 'under-bed' ? ai.getKillLookTarget() : ai.getEye();
     const vx = eye.x - p.x;
     const vz = eye.z - p.z;
     const facing = player.getFacing();
@@ -198,28 +222,38 @@ export class DaayanKill {
     const { player, fx, camera } = this.deps;
 
     // The look is forced for the whole beat, not just the lock-in: main drops look input while
-    // cinematic, and re-writing it here means a stray sync cannot leave the camera off her.
-    const t = Math.min(1, this.elapsed / KILL_TIMING.LOOK_LOCK);
+    // cinematic, and re-writing it here means a stray sync cannot leave the camera off her. Under
+    // the bed her inverted head moves over the edge, so re-read that bone after every mixer tick.
+    const timing = this.mode === 'under-bed' ? BED_KILL_TIMING : KILL_TIMING;
+    if (this.mode === 'under-bed') {
+      const p = player.getPosition();
+      const eye = this.deps.ai.getKillLookTarget();
+      const vx = eye.x - p.x;
+      const vz = eye.z - p.z;
+      this.targetYaw = Math.atan2(-vx, -vz);
+      this.targetPitch = Math.atan2(eye.y - p.y, Math.max(0.001, Math.hypot(vx, vz)));
+    }
+    const t = Math.min(1, this.elapsed / timing.LOOK_LOCK);
     const eased = t * t * (3 - 2 * t);
     player.look(
       lerpAngle(this.startYaw, this.targetYaw, eased),
       this.startPitch + (this.targetPitch - this.startPitch) * eased,
     );
 
-    if (!this.grabbed && this.elapsed >= KILL_TIMING.GRAB) {
+    if (this.mode === 'standing' && !this.grabbed && this.elapsed >= KILL_TIMING.GRAB) {
       this.grabbed = true;
       this.addShake(0.006);
     }
 
-    if (!this.hit && this.elapsed >= KILL_TIMING.HIT) {
+    if (!this.hit && this.elapsed >= timing.HIT) {
       this.hit = true;
       fx.flash();
       this.addShake(0.02);
     }
 
-    if (!this.blacked && this.elapsed >= KILL_TIMING.BLACK) {
+    if (!this.blacked && this.elapsed >= timing.BLACK) {
       this.blacked = true;
-      fx.setBlack(1, KILL_TIMING.BLACK_FADE);
+      fx.setBlack(1, timing.BLACK_FADE);
     }
 
     if (this.shakeAmp > 0) {
@@ -235,7 +269,9 @@ export class DaayanKill {
     }
 
     fx.update(dt);
-    if (this.elapsed >= KILL_TIMING.END) this.finish();
+    if (this.elapsed >= (this.mode === 'under-bed' ? BED_KILL_TIMING.END : KILL_TIMING.END)) {
+      this.finish();
+    }
   }
 
   /** Restore everything the sequence touched. Safe to call after the death card's begin-again. */

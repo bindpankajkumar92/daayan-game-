@@ -26,6 +26,7 @@
 
 import type { AABB } from '@/player/FPController';
 import type { FloorRect } from '@/world/HouseLayout';
+import { isDoorPiece } from '@/game/DoorPieces';
 
 /** Cell size in metres. 0.25 keeps a 0.7 m doorway 2 cells wide even after inflation. */
 export const CELL = 0.25;
@@ -265,6 +266,9 @@ export class NavGrid {
     //    clamped closest-point distance — exact, and far cheaper than sampling the disc.
     const rSq = AGENT_RADIUS * AGENT_RADIUS;
     for (const ob of obstacles) {
+      // A door's blocker is not a wall to the *route*: the doorway is how she gets to the room behind
+      // it, and she opens the door when she gets there (see DoorPieces). Her body still collides with it.
+      if (isDoorPiece(ob)) continue;
       // Obstacles entirely below the walkable band or entirely above head height do not obstruct.
       // 0.05 is the tolerance for a floor slab sitting exactly at its own cell's height.
       const ix0 = Math.max(0, grid.ixAt(ob.minX - AGENT_RADIUS));
@@ -427,6 +431,22 @@ export class NavGrid {
 
   /** Cells removed by the island prune, for the bake diagnostics. */
   droppedCells = 0;
+
+  /**
+   * Bake again in place, from the colliders that exist now.
+   *
+   * The first bake runs in the AI's constructor, before any imported model has landed, so furniture and
+   * the faced walls are not in it. Once they are, this replaces the cells without replacing the object:
+   * the patrol system and the search planner hold this grid by reference and must keep seeing the live one.
+   * The floors have not changed, so the dimensions are identical and the arrays copy straight across.
+   */
+  rebake(floors: readonly FloorRect[], obstacles: readonly AABB[]): void {
+    const fresh = NavGrid.bake(floors, obstacles);
+    if (fresh.cols !== this.cols || fresh.rows !== this.rows) return;
+    this.height.set(fresh.height);
+    this.costMult.set(fresh.costMult);
+    this.droppedCells = fresh.droppedCells;
+  }
 
   // --- Queries ------------------------------------------------------------
 

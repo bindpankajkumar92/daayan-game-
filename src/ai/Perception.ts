@@ -175,11 +175,24 @@ function segmentHitsBox(a: Vec3, b: Vec3, box: AABB): boolean {
 export class ObstacleGrid {
   private readonly cell: number;
   private readonly buckets = new Map<number, AABB[]>();
-  private readonly all: AABB[];
+  private all: AABB[] = [];
 
   constructor(boxes: readonly AABB[], cell = 4) {
     this.cell = cell;
+    this.rebuild(boxes);
+  }
+
+  /**
+   * Index a fresh snapshot of the world's boxes, replacing the old one in place.
+   *
+   * The constructor takes a copy, so a grid built at start-up never sees what was added afterwards: the
+   * imported models' colliders, and the faced walls', all land in the live array a few frames later.
+   * Vision and hearing hold this object by reference, so they pick the new boxes up without being told.
+   */
+  rebuild(boxes: readonly AABB[]): void {
+    this.buckets.clear();
     this.all = [...boxes];
+    const cell = this.cell;
     for (const b of this.all) {
       const x0 = Math.floor(b.minX / cell);
       const x1 = Math.floor(b.maxX / cell);
