@@ -45,25 +45,12 @@ import { buildHouse } from '@/world/HouseBuilder';
 import { PLACE, buildProps } from '@/world/HouseProps';
 import { BASE_Y, WALL_T } from '@/world/HouseLayout';
 import {
-  ARCH,
-  BACK_DOOR_E,
-  BACK_DOOR_W,
-  BASEMENT_DOOR,
-  BEDROOM_DOOR,
-  CELLAR_DOOR,
+  DAAYAN_SPAWN,
   GATE,
-  KITCHEN_DOOR,
-  LIVING_DOOR,
-  POOJA_DOOR,
-  RITUAL_DOOR,
-  RITUAL,
+  RITUAL_KEYPAD,
   SPAWN,
-  STORE_DOOR,
   UPPER_INNER,
-  UP_BACK_DOOR,
-  UP_CHILD_DOOR,
   UP_HIDDEN_DOOR,
-  UP_SHRINE_DOOR,
   UP_Y,
 } from '@/world/HouseRooms';
 import {
@@ -78,11 +65,12 @@ import {
 import { GATE_KEYS, GameState, KEY_NAME, type KeyId } from '@/game/GameState';
 import { InteractionSystem } from '@/game/Interaction';
 import { ANISOTROPY_CAP, fitToHeight, ModelLoader } from '@/world/ModelLoader';
-import { MODEL_PLACEMENTS, findNode, installModels } from '@/world/ModelProps';
+import { findNode, installModels } from '@/world/ModelProps';
 import { armDaayan, stampKillClipGrip } from '@/world/DaayanSword';
-import type { NpcDoor } from '@/game/DoorPieces';
+import { isShut, type NpcDoor } from '@/game/DoorPieces';
 import { armUpperDoor } from '@/world/UpperDoor';
 import { armInnerDoor } from '@/world/InnerDoor';
+import { armLockableDoor, lockableAjarSpecFor, type LockableDoorHandle } from '@/world/LockableDoor';
 import { armHiddenDoor } from '@/world/HiddenDoor';
 import { armRitualDoors, type RitualDoorsHandle } from '@/world/RitualDoors';
 import { DaayanAI, type HidingSpotRef } from '@/ai/DaayanAI';
@@ -98,6 +86,10 @@ import { hingeMainGate } from '@/world/MainGate';
 import { armNoiseProps, type NoisePropHandles } from '@/world/NoiseProps';
 import { armHiding } from '@/world/Hiding';
 import { installAudio } from '@/audio/AudioManager';
+import { installBedClimbSfx } from '@/audio/BedClimbSfx';
+import { installCatchSting } from '@/audio/CatchSting';
+import { installDaayanVocals } from '@/audio/DaayanVocals';
+import { installDoorLockAudio } from '@/audio/DoorLockAudio';
 import { installFootsteps } from '@/audio/Footsteps';
 import { installCat } from '@/world/CatRoamer';
 import { CLUES, HIDDEN_DOOR_COORDS, SCREEN_CODE } from '@/game/Clues';
@@ -106,6 +98,7 @@ import { KillFx } from '@/ui/KillFx';
 import { NoiseSystem } from '@/game/NoiseSystem';
 import { OverlayLayer, overlayButton, overlayTitle } from '@/ui/OverlayLayer';
 import { showNote } from '@/ui/NoteOverlay';
+import { PhysicalInspectOverlay, preloadPhysicalInspect } from '@/ui/PhysicalInspectOverlay';
 import { showKeypad } from '@/ui/KeypadOverlay';
 import { localize } from '@/ui/Strings';
 
@@ -287,85 +280,28 @@ export function buildHouseScene(
   // takes the flag, so this reads as a constant rather than as a deleted parameter.
   const LANTERN_LIT = true;
 
-  // --- Openings: casing on every one, a leaf on the ones that are doors ---
+  // --- Built casings: only where an opening actually needs a frame or reveal lining ---
+  //
+  // Plain brown makeCasing() patti around ordinary doorways was removed by request (user reported the
+  // smooth brown AI-built border around the living-room door and its sibling interiors). Those openings
+  // are cut by `expandRun` in full-thickness wall boxes, so the wall's own textured reveal faces remain
+  // — no gap is opened, no collider changes (casings never added AABBs), and the visible opening now
+  // matches the collider opening instead of jamb boxes intruding ~3.7 cm inward. Ritual screen also
+  // frames itself against the house's own wall (RitualDoors prunes its model frame for that reason).
+  //
+  // Kept deliberately:
+  //   - Main gate: gate-main.glb is a bare slab and relies on its casing as its frame (MainGate.ts).
+  //   - Carved-cut linings upstairs (`UPPER_INNER`, `UP_HIDDEN_DOOR`): their jambs cover paper-thin
+  //     cut triangle skins from CarveBox that a wall run cannot draw.
+  //   - Two windows: sills and window jambs are window trim, not door borders.
   const casings = [
     { x: GATE.x, z: GATE.z, axis: 'x' as const, half: GATE.half, y0: 0, y1: GATE.top, thickness: WALL_T },
-    { x: ARCH.x, z: 0, axis: 'x' as const, half: ARCH.half, y0: 0, y1: ARCH.top, thickness: WALL_T },
-    { x: BEDROOM_DOOR.x, z: BEDROOM_DOOR.z, axis: 'x' as const, half: BEDROOM_DOOR.half, y0: 0, y1: BEDROOM_DOOR.top, thickness: WALL_T },
-    { x: LIVING_DOOR.x, z: LIVING_DOOR.z, axis: 'x' as const, half: LIVING_DOOR.half, y0: 0, y1: LIVING_DOOR.top, thickness: WALL_T },
-    { x: CELLAR_DOOR.x, z: CELLAR_DOOR.z, axis: 'z' as const, half: CELLAR_DOOR.half, y0: 0, y1: CELLAR_DOOR.top, thickness: WALL_T },
-    { x: BASEMENT_DOOR.x, z: BASEMENT_DOOR.z, axis: 'z' as const, half: BASEMENT_DOOR.half, y0: BASEMENT_DOOR.bottom, y1: BASEMENT_DOOR.top, thickness: WALL_T },
-    { x: RITUAL_DOOR.x, z: RITUAL_DOOR.z, axis: 'z' as const, half: RITUAL_DOOR.half, y0: RITUAL_DOOR.bottom, y1: RITUAL_DOOR.top, thickness: WALL_T },
-    // The doorway carved through the upper flat's east partition. Not WALL_T: this hole is cut in an
-    // imported wall and that panel measures 0.16, so the jambs are sized to what they are lining — and
-    // they are what covers the two paper-thin skin edges the cut leaves. `sill: false` and jambs that
-    // start on the floor rather than 10 cm under it: see the upper wing's three below, which had the
-    // same construction and were measurably the reported artefact.
     { x: UPPER_INNER.x, z: UPPER_INNER.z, axis: 'z' as const, half: UPPER_INNER.half, y0: UP_Y, y1: UPPER_INNER.top, thickness: 0.16, sill: false },
-    // The hidden door's reveal — the third and last of the three things the carve through the flat's
-    // west panel left bare.
-    //
-    // This opening is a CarveBox through imported triangles (`UP_HIDDEN_CUT`) and not a framed run, so
-    // nothing had ever drawn a jamb on its edges: from the nook it was a rectangle sawn out of the wall,
-    // and from the top of the stair the same three cut faces read as the sides of a slot with the stair
-    // descending into it. The wall above the door and the wall below are the model's own, so the cut
-    // faces are the only thing this hole has, and a lining is what makes them read as a door.
-    //
-    // `y1` is the carve's own top rather than the door's header. The leaf is a 2.15 m door standing in a
-    // 2.03 m opening, so its top 12 cm is already buried in the wall above the hole — invisible, and the
-    // lintel should line the hole, not the leaf. `sill: false` because the opening's floor is the stair's
-    // own top tread and a threshold box there would be a step in the landing; it is also the case `sill`
-    // documents, where a sill box's top face lands exactly on the boards.
-    //
-    // `thickness: WALL_T` rather than UPPER_INNER's 0.16: that one lines a 0.16 m imported panel, and
-    // this is a hole in the floor plan at a wall the shell also draws north and south of it. The mouth
-    // matters too: the leaf is 1.01 m in a 1.24 m carve, so the jambs are also what closes the 11.5 cm of
-    // open slot either side of it down to 7.5 cm. A `fit` on the leaf to widen it instead is not an
-    // option — `armHiddenDoor` takes the leaf's collider from the placed model's own box, and widening
-    // that turned it into two 6.8 m bars across the flat. See the hidden-door row in ModelProps.
     { x: UP_HIDDEN_DOOR.x, z: UP_HIDDEN_DOOR.z, axis: 'z' as const, half: UP_HIDDEN_DOOR.half, y0: UP_Y, y1: UP_HIDDEN_DOOR.top, thickness: WALL_T, sill: false },
-    // The rear wing's five, all cut in east-west walls and all standing on the ground floor, so these
-    // get jambs and a lintel and skip makeCasing's sill branch the way BEDROOM_DOOR does. Two off the
-    // front half of the house into the back corridor, three off that corridor into the rooms behind it.
-    { x: BACK_DOOR_W.x, z: BACK_DOOR_W.z, axis: 'x' as const, half: BACK_DOOR_W.half, y0: 0, y1: BACK_DOOR_W.top, thickness: WALL_T },
-    { x: BACK_DOOR_E.x, z: BACK_DOOR_E.z, axis: 'x' as const, half: BACK_DOOR_E.half, y0: 0, y1: BACK_DOOR_E.top, thickness: WALL_T },
-    { x: KITCHEN_DOOR.x, z: KITCHEN_DOOR.z, axis: 'x' as const, half: KITCHEN_DOOR.half, y0: 0, y1: KITCHEN_DOOR.top, thickness: WALL_T },
-    { x: POOJA_DOOR.x, z: POOJA_DOOR.z, axis: 'x' as const, half: POOJA_DOOR.half, y0: 0, y1: POOJA_DOOR.top, thickness: WALL_T },
-    { x: STORE_DOOR.x, z: STORE_DOOR.z, axis: 'x' as const, half: STORE_DOOR.half, y0: 0, y1: STORE_DOOR.top, thickness: WALL_T },
-    // The upper wing's three. Their openings start exactly on UP_Y, the storey's own floor, so
-    // makeCasing's sill branch fires unless it is told not to — and this is where the reported brown
-    // band across the threshold came from.
-    //
-    // These used to pass `y0: UP_Y - 0.1`, on the reasoning that pulling y0 down by a sill's height
-    // sinks the sill into the floor slab and leaves only jambs and lintel showing. It does not: the
-    // sill is 0.1 tall and is centred at y0 + 0.05, so its top face lands at y0 + 0.1 = UP_Y — not
-    // under the floor, *on* it. Probed live at the two doorways where two room floors also meet, the
-    // stack read `up-store-floor@2.40000`, `up-child-floor@2.40000`, `fixture:batch:0@2.40000`, gaps
-    // 0 um and 0 um. Three coincident upward planes, one of them 1.4 x 0.34 m of `mats.wood`, and no
-    // depth buffer can order coincident planes — so which one showed was decided by round-off and
-    // changed as the camera turned. That is "angle change hone pe structure bhi change ho jata hai",
-    // and it was brown because the winner half the time was the wooden sill.
-    //
-    // A doorway you walk through does not want a threshold box anyway, so it is not drawn rather than
-    // hidden a millimetre lower, where its 0.34 m depth could still poke out past the wall.
-    { x: UP_BACK_DOOR.x, z: UP_BACK_DOOR.z, axis: 'x' as const, half: UP_BACK_DOOR.half, y0: UP_Y, y1: UP_BACK_DOOR.top, thickness: WALL_T, sill: false },
-    { x: UP_CHILD_DOOR.x, z: UP_CHILD_DOOR.z, axis: 'z' as const, half: UP_CHILD_DOOR.half, y0: UP_Y, y1: UP_CHILD_DOOR.top, thickness: WALL_T, sill: false },
-    { x: UP_SHRINE_DOOR.x, z: UP_SHRINE_DOOR.z, axis: 'x' as const, half: UP_SHRINE_DOOR.half, y0: UP_Y, y1: UP_SHRINE_DOOR.top, thickness: WALL_T, sill: false },
-    // Windows. No leaf; the casing is the sill and lintel that make a hole read as a window.
     { x: -9, z: 6.0, axis: 'z' as const, half: 0.8, y0: 1.0, y1: 2.2, thickness: WALL_T },
     { x: 4.0, z: 10.2, axis: 'x' as const, half: 1.1, y0: 0.9, y1: 2.3, thickness: WALL_T },
   ];
   for (const c of casings) fixtures.add(makeCasing(fx, c));
-
-  // Leaves stand ajar rather than shut. A shut door needs an open/close interaction on every
-  // threshold, which is four extra taps per lap of the house and buys nothing — and a house left
-  // with every door half open is its own piece of storytelling.
-  //
-  // No procedural leaf is generated any more: every doorway that has one now hangs an imported leaf from
-  // ModelProps, ajar to the same side and by the same policy — 'door-bedroom' and 'door-living' in
-  // casings 2 and 3, 'door-cellar' and 'door-basement' in casings 4 and 5. The casings themselves are
-  // still built here, because each of those imports is a leaf and not a frame. makeDoorLeaf is only
-  // reachable through this file, so it went with the array; makeCasing did not.
 
   // --- The porch beyond the gate ---
   // Somewhere to actually arrive. Without it the gateway opens onto no floor at all, and the
@@ -393,6 +329,12 @@ export function buildHouseScene(
   const hud = new Hud();
   hud.setKeySlots(LOCK_KEYS);
   const overlay = new OverlayLayer();
+  // Physical diary / handwritten paper / coordinate post-it close-up (ink on the object + pen on a
+  // lantern-lit desk). Created lazily on first such read so no second WebGL context is made at boot.
+  // Shares OverlayLayer's game-loop contract through anyOverlayOpen() and closeOverlay below.
+  let inspector: PhysicalInspectOverlay | null = null;
+  const anyOverlayOpen = (): boolean => overlay.isOpen() || (inspector?.isOpen() ?? false);
+  preloadPhysicalInspect();
   const interact = new InteractionSystem(engine);
   const hiding = armHiding({ player: controller, interact });
   // No authored hiding box is registered here any more. The one that was — 'bedroom-wardrobe', the box of
@@ -511,6 +453,14 @@ export function buildHouseScene(
   let registerNpcDoor: (door: NpcDoor | null) => void = (door) => {
     if (door) pendingNpcDoors.push(door);
   };
+  /** All player-lockable interior doors armed on their model placements, for frame cull and probes. */
+  const lockableDoors: LockableDoorHandle[] = [];
+  const addLockableDoor = (door: LockableDoorHandle | null): void => {
+    if (!door) return;
+    lockableDoors.push(door);
+    track(door);
+    registerNpcDoor(door);
+  };
   /** Roots the clue props ride on, kept so a prop placed later can be parented to a moving part. */
   let hiddenWardrobeRoot: Object3D | null = null;
   let cabinetWakeRoot: Object3D | null = null;
@@ -569,12 +519,13 @@ export function buildHouseScene(
   // The screen itself is doors-sliding.glb and is armed in the placement hook; it refuses to slide
   // until `screenUnlocked`. The keypad is a small panel on the wall beside it.
   let ritualOpen = false;
-  /** The screen's handle — mixer tick plus the opener the noise:alert path uses — null until placed. */
+  /** The screen's handle — mixer tick plus the DEV-only scripted opener — null until placed. */
   let ritualScreen: RitualDoorsHandle | null = null;
   let screenUnlocked = false;
-  // Where the keypad hangs (keypad-wall.glb, placed in ModelProps). The procedural iron box that stood here
-  // is gone; this is only the prompt's anchor now, on the keypad's face.
-  const LOCK_PANEL = new Vector3(-21.77, RITUAL_DOOR.bottom + 1.3, 3.52);
+  // Where the keypad hangs (keypad-wall.glb, placed in ModelProps from RITUAL_KEYPAD). Derived from the
+  // same constant so moving the keypad never leaves the crosshair prompt behind at the old wall spot:
+  // +0.035 x is its front face (-21.77), +0.1 y is the centre of its 0.2 m height.
+  const LOCK_PANEL = new Vector3(RITUAL_KEYPAD.x + 0.035, RITUAL_KEYPAD.y + 0.1, RITUAL_KEYPAD.z);
   interact.add({
     id: 'basement.screen-lock',
     pos: LOCK_PANEL,
@@ -622,11 +573,19 @@ export function buildHouseScene(
       label: () => (present() && containerOpen(id) ? spec.prompt : null),
       onUse: () => {
         if (!present() || !containerOpen(id)) return;
+        const openDoc = (onClosed?: () => void): void => {
+          if (!spec.doc.inspect) {
+            showNote(overlay, spec.doc, onClosed);
+            return;
+          }
+          if (!inspector) inspector = new PhysicalInspectOverlay();
+          inspector.show(spec.doc, onClosed, () => showNote(overlay, spec.doc, onClosed));
+        };
         if (!state.markSeen(id)) {
-          showNote(overlay, spec.doc);
+          openDoc();
           return;
         }
-        showNote(overlay, spec.doc, () => {
+        openDoc(() => {
           if (spec.raises) state.raiseTension(spec.raises);
           if (spec.firstToast) hud.showToast(spec.firstToast, 4.5);
         });
@@ -736,7 +695,8 @@ export function buildHouseScene(
    * The flow is deliberately the shortest one that reads as a failure rather than a hiccup:
    *
    *   1. `state.caught()` spends a life and tells us whether any are left.
-   *   2. Either way the player is warped back to the bed and the Daayan is reset to her ritual room —
+   *   2. Either way the player is warped back to the spawn and the Daayan is reset to her own black
+   *      magic room (`DAAYAN_SPAWN`) —
    *      being sent back to the *same room* she is standing in would be a second catch, not a mercy.
    *   3. With lives left: a toast and the run continues. On the last life: the run ends.
    *
@@ -763,7 +723,12 @@ export function buildHouseScene(
     // INTERACT is also the fastest keyboard way out of a puzzle. Consume the topmost layer first so
     // the same E press cannot hit the world behind it; a press that opens a layer ends here as well.
     if (overlay.isOpen()) overlay.close();
+    else if (inspector?.isOpen()) inspector.close();
     else interact.use();
+  });
+  touch.setOnSecondary(() => {
+    // Doors: L / touch LOCK button locks, unlocks, or closes-and-locks without touching puzzle layers.
+    if (!anyOverlayOpen()) interact.secondary();
   });
   hud.showToast('You wake on the floor of a dark store room.', 4.0);
 
@@ -817,9 +782,10 @@ export function buildHouseScene(
     // Same reason as the knife: the hinge is placed from the leaf's world box, which only exists once
     // the fit has written the root's scale and position.
     if (name === 'door.glb') {
-      registerNpcDoor(
+      addLockableDoor(
         armUpperDoor(root, {
           aabbs,
+          npcLeafSolids: models.leafSolids,
           player: controller,
           interact,
           tween,
@@ -829,13 +795,30 @@ export function buildHouseScene(
       );
     }
     if (name === 'door-inner.glb') {
-      registerNpcDoor(
+      addLockableDoor(
         armInnerDoor(root, {
           aabbs,
+          npcLeafSolids: models.leafSolids,
           player: controller,
           interact,
           tween,
           toast: (msg) => hud.showToast(msg, 4.0),
+          onError: reportError,
+        }),
+      );
+    }
+    // The eight room leaves placed ajar in ModelProps. They start at that exact ajar pose and
+    // become real closeable/lockable doors once placed. Puzzle doors never reach this branch.
+    const ajarSpec = lockableAjarSpecFor(name);
+    if (ajarSpec) {
+      addLockableDoor(
+        armLockableDoor(root, ajarSpec, {
+          aabbs,
+          npcLeafSolids: models.leafSolids,
+          player: controller,
+          interact,
+          tween,
+          toast: (msg) => hud.showToast(msg, 3.4),
           onError: reportError,
         }),
       );
@@ -868,10 +851,8 @@ export function buildHouseScene(
         onOpen: () => {
           ritualOpen = true;
           state.raiseTension('DISTURBING');
-          // The hunt starts here. This is the beat where the player has deliberately opened the room
-          // she is standing in, which is the one moment in the game where a silent, waiting Daayan
-          // would be wrong: from now on she is awake and the house is hers. Slight delay so the slide
-          // finishes before her footsteps start, or the two read as one sound.
+          // Player deliberately unlocked and opened her ritual room: if she was still sleeping in her
+          // own room, she wakes shortly after the slide (and starts investigating from there).
           wakeDaayanAt = performance.now() / 1000 + 1.2;
         },
       });
@@ -891,6 +872,7 @@ export function buildHouseScene(
         closeLabel: 'Close the almirah',
         openToast: 'You open the almirah.',
         closeToast: 'You close the wardrobe.',
+        onClose: (pos) => playAlmirahClose(pos),
         toast: (msg) => hud.showToast(msg, 3.0),
         onError: reportError,
       });
@@ -910,6 +892,7 @@ export function buildHouseScene(
         closeLabel: 'Close Wardrobe',
         openToast: 'You open the wardrobe.',
         closeToast: 'You close the wardrobe.',
+        onClose: (pos) => playAlmirahClose(pos),
         toast: (msg) => hud.showToast(msg, 3.0),
         onError: reportError,
       });
@@ -1011,6 +994,48 @@ export function buildHouseScene(
   // Sound, such as it is: one listener on the camera and one cat. The listener has to be created
   // before anything asks for a sound, and it wants the camera it is going to hear from.
   const audio = installAudio(engine.camera, reportError);
+  // Almirah close-only SFX (almirah_closet_door_open_2.wav -> almirah-close.mp3), positioned at the closed wardrobe.
+  const almirahCloseHost = new Object3D();
+  almirahCloseHost.name = 'almirah-close-sfx';
+  scene.add(almirahCloseHost);
+  let almirahCloseSound: import('three').PositionalAudio | null = null;
+  void audio.attachOptional(almirahCloseHost, 'almirah-close.mp3', {
+    ref: 1.6,
+    max: 14,
+    rolloff: 1.35,
+    volume: 0.85,
+  }).then((snd) => {
+    almirahCloseSound = snd;
+  });
+  const playAlmirahClose = (pos: Vector3): void => {
+    if (!almirahCloseSound?.buffer) return;
+    if (almirahCloseSound.isPlaying) almirahCloseSound.stop();
+    almirahCloseHost.position.copy(pos);
+    almirahCloseHost.updateMatrixWorld(true);
+    almirahCloseSound.play();
+  };
+  // Coffin burning crackling loop (fire_burning_crackling.wav -> coffin-fire.mp3), active while the coffin burns.
+  const coffinFireHost = new Object3D();
+  coffinFireHost.name = 'coffin-fire-sfx';
+  scene.add(coffinFireHost);
+  let coffinFireSound: import('three').PositionalAudio | null = null;
+  let coffinFireTarget = new Vector3(PLACE.altar.x, BASE_Y + 0.05, PLACE.altar.z);
+  void audio.attachOptional(coffinFireHost, 'coffin-fire.mp3', {
+    ref: 2.5,
+    max: 18,
+    rolloff: 1.1,
+    volume: 0.82,
+  }).then((snd) => {
+    snd.setLoop(true);
+    coffinFireSound = snd;
+  });
+  const stopCoffinFireSound = (): void => {
+    if (coffinFireSound?.isPlaying) coffinFireSound.stop();
+  };
+  // Daayan patrol vocals (random witch cackle / crying) + full-house scream when the coffin ignites.
+  const daayanVocals = installDaayanVocals(scene, audio);
+  // Heavy door-pounding SFX (`heavyBang`) is wired in DOOR_LOCK_AUDIO_FILES; other cues stay empty.
+  const doorLockAudio = installDoorLockAudio(scene, audio, engine.camera.position);
   // Now that there is a listener, the four noise props can be armed. Any of them already placed are
   // impossible — the loader is asynchronous and this line is synchronous with the call above it. They
   // take the controller and not `interact`: there is no prompt on them any more, and the trigger is the
@@ -1019,6 +1044,12 @@ export function buildHouseScene(
   // The player's own boots. Nothing to update — it plays whatever FPController puts on the bus, which is
   // also what jolts the lantern, so the sample and the swing start on the same frame.
   const footsteps = installFootsteps(audio, engine.camera);
+  // The catch jumpscare, chosen from sounds/catch-jumpscare-options (06 — Modulated Synth Stab).
+  // Preloaded on the camera; onCaught() fires it on the frame the sequence starts (under-bed delays
+  // it to onReveal after she climbs on the bed).
+  const catchSting = installCatchSting(audio, engine.camera);
+  // Real single-take wooden creak (#13, Freesound #646696, CC0 1.0) played as she climbs onto the bed.
+  const bedClimbSfx = installBedClimbSfx(audio, engine.camera);
   // The roaming cat owns cat-walk.glb outright — its row came out of MODEL_PLACEMENTS — and reads
   // ritualOpen so it can follow the player into the ritual room once that doorway exists.
   const cat = installCat(
@@ -1040,41 +1071,26 @@ export function buildHouseScene(
         daayanRoot.getWorldPosition(p);
         return p;
       }
-      return new Vector3(-28.4, BASE_Y, 4.3);
+      return new Vector3(DAAYAN_SPAWN.x, DAAYAN_SPAWN.y, DAAYAN_SPAWN.z);
     },
   });
 
   /**
-   * Daayan's brain — see `src/ai/`. This replaces the previous static statue: she still starts
-   * wherever `daayan.glb` was authored, in the ritual room, but she now perceives, remembers, plans
-   * and walks.
+   * Daayan's brain — see `src/ai/`. She starts in her own black magic room (`DAAYAN_SPAWN`, matching
+   * the `daayan.glb` placement row) and perceives, remembers, plans and walks.
    *
    * Built here, after the collider lists are complete but before the frame loop, and given the
    * *live* `aabbs` and `floors` arrays by reference — the same arrays the controller walks on — so her
-   * navigation cannot disagree with the world the player experiences. Her nav grid is baked once from
-   * them, so anything pushed into `aabbs` later (the bed's base box, if it had not already landed)
-   * would be missed; by this point every synchronous collider is in, and the bed's box is only a
-   * boot-order guard for the controller rather than a wall she should respect.
+   * navigation cannot disagree with the world the player experiences.
    *
    * `getRoot` is a thunk because the model arrives asynchronously: by the time her first tick needs a
    * root, `daayanRoot` is set, and until then she simulates perfectly well without a mesh.
    */
   const hidingSpots: HidingSpotRef[] = [];
-  /**
-   * Her start pose, read from the same row that places the mesh.
-   *
-   * Not a literal: the model row is the source of truth for where she stands, and duplicating its
-   * numbers here is how a spawn quietly stops matching the statue the player can actually see. If the
-   * row is ever renamed, the fallback keeps her in the ritual room rather than at the origin.
-   */
-  const daayanRow = MODEL_PLACEMENTS.find((p) => p.name === 'daayan.glb');
+  /** Her start pose, shared with the model placement through DAAYAN_SPAWN. */
   const daayanStart = {
-    position: new Vector3(
-      daayanRow?.x ?? RITUAL.x0 + 1.6,
-      daayanRow?.y ?? BASE_Y,
-      daayanRow?.z ?? 4.3,
-    ),
-    yaw: daayanRow?.yaw ?? 2.41,
+    position: new Vector3(DAAYAN_SPAWN.x, DAAYAN_SPAWN.y, DAAYAN_SPAWN.z),
+    yaw: DAAYAN_SPAWN.yaw,
   };
 
   const ai = new DaayanAI({
@@ -1092,24 +1108,12 @@ export function buildHouseScene(
     start: daayanStart,
     difficulty: 'normal',
     overrides: {
-      // Woken by the first real noise, which in practice is the player breaking into the cellar wing.
+      // Woken by the first real noise or sighting inside her own room. No `canRoam` gate here: her
+      // black-magic room's doorway is open from the start, and gating on `ritualOpen` would trap her
+      // behind the coffin screen even though she no longer lives there.
       wakeOnTrigger: true,
-      // The overlay is worth having while the AI is new. Flip to false — or build for production, where
-      // `daayanConfigFor` forces it off — once it stops being useful.
       debug: import.meta.env.DEV,
     },
-    // She may only start behaving once the screen over the ritual doorway has actually opened.
-    //
-    // What seals her in is this predicate plus being asleep — not her graph. The basement's west
-    // wall is built with the doorway already cut, and the screen's own blocker lands with the model,
-    // after the nav bake, so the grid leaves the doorway walkable throughout. What keeps her home is
-    // that nothing may wake her while the screen is shut: the wake paths in DaayanAI gate on this,
-    // because an ambient noise waking her was the reported bug — she set off on a patrol and was
-    // suddenly standing in the house before the door had slid.
-    //
-    // The one exception is a maxed noise bar, which breaks the seal itself: see the `noise:alert`
-    // subscription below.
-    canRoam: () => ritualOpen,
     scene,
     camera: engine.camera,
   });
@@ -1136,6 +1140,10 @@ export function buildHouseScene(
         id: s.id,
         position: new Vector3(s.use.x, s.use.y, s.use.z),
         kind: s.kind,
+        floorY: s.floorY,
+        front: new Vector3(s.front.x, s.front.y, s.front.z),
+        stand: new Vector3(s.stand.x, s.stand.y, s.stand.z),
+        eye: new Vector3(s.eye.x, s.eye.y, s.eye.z),
       });
     }
   };
@@ -1149,32 +1157,10 @@ export function buildHouseScene(
    */
   let wakeDaayanAt = 0;
 
-  /**
-   * A maxed noise bar breaks the ritual seal, wherever in the house it maxed.
-   *
-   * The bar filling up is the loudest thing the player can do; the reported bug was that it could
-   * sit full a room away from a sealed-in Daayan who never reacted. So the racket disturbs the
-   * ritual itself: the screen slides open on its own, and she wakes on the usual 1.2 s beat already
-   * knowing where it happened — the AI's own `noise:alert` handler stashes the position while the
-   * seal is shut and delivers it on `wake`.
-   *
-   * Subscription order is load-bearing: this is registered *after* the AI's constructor, so the
-   * AI's handler runs first and stashes while `canRoam` is still false; this handler then opens the
-   * seal, and the frame loop's `wakeDaayanAt` fires the delivery. Ordinary noises stay gated —
-   * being sealed in is still a working defense against everything short of a full bar.
-   */
-  globalBus.on('noise:alert', () => {
-    if (ritualOpen) return;
-    if (ritualScreen) {
-      ritualScreen.open('Somewhere below, a screen slides open.');
-    } else {
-      // The screen's model has not landed yet, so its blocker does not exist either and the doorway
-      // is already passable: flip the flags its opening would have flipped and carry on.
-      ritualOpen = true;
-      state.raiseTension('DISTURBING');
-      wakeDaayanAt = performance.now() / 1000 + 1.2;
-    }
-  });
+  // Coffin/ritual room stays CLOSED until the player unlocks the digital lock (`screenUnlocked` via
+  // SCREEN_CODE) and slides the screen. There is deliberately NO `noise:alert` subscription that opens
+  // the ritual screen here: a maxed noise bar only brings the lady to the noise (she is in her own room
+  // now, not sealed in the coffin room), never unlocks or slides this door.
 
   // --- The catch cutscene ---
   /**
@@ -1191,8 +1177,10 @@ export function buildHouseScene(
   const daayanGrab = new DaayanGrab(() => daayanRoot, engine.camera);
   let killClip: AnimationClip | null = null;
   let bedKillClip: AnimationClip | null = null;
+  let wardrobeKillClip: AnimationClip | null = null;
   let killClipReady = false;
   let bedKillClipReady = false;
+  let wardrobeKillClipReady = false;
   let killDisposed = false;
   let catchSequence: DaayanKill | null = null;
 
@@ -1216,6 +1204,10 @@ export function buildHouseScene(
             state.reset();
             ended = false;
             hiding.releaseForCatch();
+            // A wardrobe catch removes the closed cabinet mesh on its yank beat; the death card
+            // can outlive that beat, so put it back before the next run sees the store room.
+            hiding.setCatchSpotVisible(true);
+            hiding.resetWardrobeCatchDoors?.();
             controller.warpTo(new Vector3(SPAWN.x, SPAWN.y, SPAWN.z), SPAWN.yaw);
             controller.setMovementLocked(false);
             ai.endKill();
@@ -1234,6 +1226,8 @@ export function buildHouseScene(
 
   const respawnAfterCatch = (): void => {
     hiding.releaseForCatch();
+    hiding.setCatchSpotVisible(true);
+    hiding.resetWardrobeCatchDoors?.();
     controller.warpTo(new Vector3(SPAWN.x, SPAWN.y, SPAWN.z), SPAWN.yaw);
     controller.setMovementLocked(false);
     ai.endKill();
@@ -1249,6 +1243,8 @@ export function buildHouseScene(
     hud,
     camera: engine.camera,
     fx: killFx,
+    onBedClimb: () => bedClimbSfx.play(),
+    onReveal: () => catchSting.play(),
     onRespawn: respawnAfterCatch,
     onDeath: showDeathCard,
   });
@@ -1257,16 +1253,18 @@ export function buildHouseScene(
     if (ended || state.isDead()) return;
     const alive = state.caught();
     hud.setPrompt(null);
-    // A bed catch has its own climb / inverted-peek clip; the player stays in the low pocket.
-    // Clear only the hiding state/mask: releaseForCatch does not warp or unlock the camera. A
-    // wardrobe catch (or a missing clip) keeps the old instant consequence.
+    // Each hiding kind has its own clip: the bed's climb / inverted-peek and the wardrobe's
+    // doors-yank / grab, with the player's camera staying in the pocket for both. Start the beat
+    // while the hiding spot is still active — the wardrobe's staging anchor comes from that spot —
+    // then clear only the hiding state/mask: releaseForCatch does not warp or unlock the camera.
+    // A missing clip or anchor falls through to the old instant consequence.
     const hidingKind = hiding.getActiveKind();
-    const underBed = hidingKind === 'bed';
+    const mode = hidingKind === 'bed' ? 'under-bed' : hidingKind === 'wardrobe' ? 'wardrobe' : 'standing';
+    const started = catchSequence !== null && catchSequence.start(alive, mode);
     if (hidingKind !== null) hiding.releaseForCatch();
-    const started =
-      (hidingKind === null || underBed) &&
-      catchSequence !== null &&
-      catchSequence.start(alive, underBed ? 'under-bed' : 'standing');
+    // Under-bed and wardrobe jumpscares delay the stinger until her face slams into view (onReveal at
+    // their reveal/grab beat). Standing kills and instant fallbacks still hit on the catch frame.
+    if (!((mode === 'under-bed' || mode === 'wardrobe') && started)) catchSting.play();
     if (started) {
       held.setVisible(false);
       touch.setPaused(true);
@@ -1275,6 +1273,9 @@ export function buildHouseScene(
 
     held.setVisible(true);
     touch.setPaused(false);
+    // No beat ran, so nothing should have removed the wardrobe; restore defensively anyway.
+    hiding.setCatchSpotVisible(true);
+    hiding.resetWardrobeCatchDoors?.();
     controller.warpTo(new Vector3(SPAWN.x, SPAWN.y, SPAWN.z), SPAWN.yaw);
     controller.setMovementLocked(false);
     ai.endKill();
@@ -1284,7 +1285,8 @@ export function buildHouseScene(
   }
 
   function tryPrepareKill(): void {
-    if (killDisposed || !daayanRoot || (killClipReady && bedKillClipReady)) return;
+    if (killDisposed || !daayanRoot) return;
+    if (killClipReady && bedKillClipReady && wardrobeKillClipReady) return;
     if (!killClipReady && killClip && stampKillClipGrip(killClip, daayanRoot)) {
       ai.setKillClip(killClip);
       killClipReady = true;
@@ -1292,6 +1294,10 @@ export function buildHouseScene(
     if (!bedKillClipReady && bedKillClip && stampKillClipGrip(bedKillClip, daayanRoot)) {
       ai.setBedKillClip(bedKillClip);
       bedKillClipReady = true;
+    }
+    if (!wardrobeKillClipReady && wardrobeKillClip && stampKillClipGrip(wardrobeKillClip, daayanRoot)) {
+      ai.setWardrobeKillClip(wardrobeKillClip);
+      wardrobeKillClipReady = true;
     }
   }
 
@@ -1318,6 +1324,18 @@ export function buildHouseScene(
     })
     .catch((err) => {
       console.warn('under-bed kill clip unavailable; bed catches will use the instant path', err);
+    });
+
+  new GLTFLoader()
+    .loadAsync('/assets/models/daayan-wardrobe-kill.glb')
+    .then((gltf) => {
+      const clip = gltf.animations[0];
+      if (!clip) return;
+      wardrobeKillClip = clip;
+      tryPrepareKill();
+    })
+    .catch((err) => {
+      console.warn('wardrobe kill clip unavailable; wardrobe catches will use the instant path', err);
     });
 
   // --- The coffin burn ---
@@ -1372,6 +1390,7 @@ export function buildHouseScene(
   const finishBurn = (): void => {
     if (ended || sonBurned) return;
     sonBurned = true;
+    stopCoffinFireSound();
     state.solve('coffin-burn');
     burnSequence?.reset();
     // Same fist, no lantern: the phone goes into the hand the player has carried all game.
@@ -1404,10 +1423,18 @@ export function buildHouseScene(
         box.getCenter(target);
         target.y = box.min.y + 0.03;
       }
+      coffinFireTarget = target.clone();
       return target;
     },
     onIgnite: () => {
       lanternOut = true;
+      if (coffinFireSound?.buffer) {
+        if (coffinFireSound.isPlaying) coffinFireSound.stop();
+        coffinFireHost.position.copy(coffinFireTarget);
+        coffinFireHost.updateMatrixWorld(true);
+        coffinFireSound.play();
+      }
+      daayanVocals.playScream(ai.getEye());
     },
     onFinish: finishBurn,
   });
@@ -1463,7 +1490,14 @@ export function buildHouseScene(
      */
     handles.kill = () => onCaught();
     handles.killReady = () => killClipReady;
+    /** Which of the three catch clips have stamped onto her rig (standing, bed, wardrobe). */
+    handles.killModes = () => ({
+      standing: killClipReady,
+      bed: bedKillClipReady,
+      wardrobe: wardrobeKillClipReady,
+    });
     handles.killActive = () => catchSequence?.isActive() ?? false;
+    handles.killElapsed = () => catchSequence?.getElapsed() ?? 0;
     /**
      * Stage the final burn without solving the whole house. This bypasses the trigger, not the beat:
      * it opens the coffin if needed, then starts the same sequence the interaction starts.
@@ -1492,6 +1526,22 @@ export function buildHouseScene(
     // Staging handle: lets a probe put her on a known spot for the cutscene without waiting for a
     // real hunt. DEV-only, like every other handle in this block.
     handles.ai = ai;
+    /** Lockable interior door states, and a staging helper for lock/pounding tests from devtools. */
+    handles.doors = () =>
+      lockableDoors.map((d) => ({
+        id: d.id,
+        locked: d.isLocked(),
+        open: d.isOpen(),
+        shut: isShut(d),
+        busy: d.isBusy(),
+        pos: interact.get(d.id)?.pos.toArray(),
+      }));
+    handles.lockDoor = (id: string, lock = true) => {
+      const d = lockableDoors.find((x) => x.id === id || x.id.endsWith(`.${id}`));
+      if (!d || d.isBusy()) return false;
+      if (d.isLocked() === lock) return true;
+      return d.toggleLock();
+    };
     /**
      * Take the red key without walking to it, so the hidden door can be tested end to end.
      *
@@ -1667,8 +1717,8 @@ export function buildHouseScene(
 
   const update = (dt: number): void => {
     clock += dt;
-    // The clip and the rig land in either order. One cheap guard per frame until both exist.
-    if (!killClipReady) tryPrepareKill();
+    // The clips and the rig land in either order. One cheap guard per frame until all three exist.
+    if (!killClipReady || !bedKillClipReady || !wardrobeKillClipReady) tryPrepareKill();
 
     // Animated props advance even behind an open overlay; freezing a visible idle while the player
     // reads a note would make it twitch on close. The Daayan's sole mixer advances in ai.update.
@@ -1703,6 +1753,8 @@ export function buildHouseScene(
       tw.apply(easeOut(u));
       if (u >= 1) tweens.splice(i, 1);
     }
+    // Near-plane hiding for swinging/ajar leaves, after their tweens and ModelProps' root cull.
+    for (const d of lockableDoors) d.update(engine.camera.position);
 
     // Two out-of-phase sines: one fast enough to read as flame, one slow enough to read as
     // draught. There is no longer an "off" branch here — see LANTERN_LIT.
@@ -1776,7 +1828,18 @@ export function buildHouseScene(
      */
     // The burn freezes her too. The player is standing over the coffin; a catch landing during the
     // ignition would only replace the finale with a respawn.
-    if (!overlay.isOpen() && !burnSequence?.isActive() && !endingActive) ai.update(dt);
+    if (!anyOverlayOpen() && !burnSequence?.isActive() && !endingActive) ai.update(dt);
+    // Occasional patrol vocals (cackle / crying) positioned on her live head/mouth in 3D HRTF.
+    daayanVocals.update(
+      dt,
+      ai.getEye(),
+      !anyOverlayOpen()
+        && !burnSequence?.isActive()
+        && !endingActive
+        && !(catchSequence?.isActive())
+        && ai.isAwake()
+        && ai.getState() === 'PATROL',
+    );
 
     // The cutscenes' clocks, cameras and black. They run after her mixer tick so the frame the camera
     // lands on belongs to the pose just produced, and before the prompt/escape code so a locked
@@ -1787,10 +1850,18 @@ export function buildHouseScene(
     if (catchSequence?.isActive() && catchSequence.getMode() === 'standing') {
       daayanGrab.apply(catchSequence.getElapsed());
     }
+    // Wardrobe sequence: keep the cabinet body/frame visible throughout and swing the two real door
+    // leaves open on their hinges while she pulls them (0.07 -> 0.46 s), then she charges at POV.
+    if (catchSequence?.isActive() && catchSequence.getMode() === 'wardrobe') {
+      hiding.setCatchSpotVisible(true);
+      hiding.updateWardrobeCatchDoors?.(catchSequence.getElapsed());
+    }
     burnSequence?.update(dt);
     if (catchSequence?.isActive() || burnSequence?.isActive() || endingActive) {
       hud.setPrompt(null);
+      hud.setSecondaryPrompt(null);
       touch.setInteractionVerb('interact');
+      touch.setSecondaryAction(null);
       return;
     }
 
@@ -1800,11 +1871,13 @@ export function buildHouseScene(
       ai.wake();
     }
 
-    if (overlay.isOpen()) {
+    if (anyOverlayOpen()) {
       // No prompt behind an open overlay, and no picking either: the tap that closes the note
       // must not also be able to fire whatever the camera happens to be aimed at.
       hud.setPrompt(null);
+      hud.setSecondaryPrompt(null);
       touch.setInteractionVerb('interact');
+      touch.setSecondaryAction(null);
       return;
     }
     // Developer probe: run `noise()` from the devtools console to fill the bar and fire the alert by
@@ -1813,6 +1886,9 @@ export function buildHouseScene(
     devProbe = noiseSystem;
     hud.setPrompt(interact.update());
     touch.setInteractionVerb(interact.getCurrentVerb());
+    const secondaryLabel = interact.getSecondaryLabel();
+    hud.setSecondaryPrompt(secondaryLabel);
+    touch.setSecondaryAction(secondaryLabel !== null ? interact.getSecondaryVerb() : null);
     // After the overlay return and after the prompt, because this is the other half of the same thing:
     // what the player can touch on purpose, and what they knock over by accident. It reads the
     // controller's position, which main.ts has already advanced for this frame.
@@ -1835,6 +1911,8 @@ export function buildHouseScene(
     interact.clear();
     hiding.dispose();
     hud.dispose();
+    inspector?.dispose();
+    inspector = null;
     overlay.dispose();
     tweens.length = 0;
     models.dispose();
@@ -1842,6 +1920,12 @@ export function buildHouseScene(
     phone.dispose();
     cat.dispose();
     footsteps.dispose();
+    doorLockAudio.dispose();
+    daayanVocals.dispose();
+    stopCoffinFireSound();
+    coffinFireHost.removeFromParent();
+    if (almirahCloseSound?.isPlaying) almirahCloseSound.stop();
+    almirahCloseHost.removeFromParent();
     audio.dispose();
     noiseSystem.dispose();
     modelLoader.dispose();
@@ -1865,8 +1949,12 @@ export function buildHouseScene(
     startupReady: models.startupReady,
     allReady: models.allReady,
     warm: () => models.warm(engine.renderer),
-    overlayOpen: () => overlay.isOpen(),
+    overlayOpen: () => anyOverlayOpen(),
     closeOverlay: () => {
+      if (inspector?.isOpen()) {
+        inspector.close();
+        return true;
+      }
       if (!overlay.isOpen()) return false;
       overlay.close();
       return true;

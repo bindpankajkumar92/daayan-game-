@@ -20,6 +20,8 @@ export interface AnimatedFurnitureDeps {
   closeToast?: string;
   reach?: number;
   speed?: number;
+  /** Optional sound/hook fired only when the piece closes (never when opening). */
+  onClose?: (pos: Vector3) => void;
   onError?: (err: unknown, where: string) => void;
 }
 
@@ -67,6 +69,7 @@ export function armAnimatedFurniture(deps: AnimatedFurnitureDeps): AnimatedFurni
       }
       a.play();
     }
+    if (!opened) deps.onClose?.(pos);
     const msg = opened
       ? (deps.openToast ?? 'You opened the furniture.')
       : (deps.closeToast ?? 'You closed the furniture.');

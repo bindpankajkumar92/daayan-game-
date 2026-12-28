@@ -41,6 +41,14 @@ export interface Interactable {
   /** Action word displayed on the touch button. Defaults to the generic interaction. */
   verb?: () => InteractionVerb;
   onUse: () => void;
+  /**
+   * Optional second action on the same object (doors: lock/unlock while E opens/closes). Shown as an
+   * `L` hint on keyboard and a contextual button on touch. Null hides the secondary prompt.
+   */
+  secondaryLabel?: () => string | null;
+  /** Short label key for the contextual touch button, e.g. `LOCK`. Defaults to `LOCK`. */
+  secondaryVerb?: () => string;
+  onSecondary?: () => void;
 }
 
 /** Aim tolerance when an item states no radius. */
@@ -96,6 +104,24 @@ export class InteractionSystem {
   /** The action word for the currently selected object. */
   getCurrentVerb(): InteractionVerb {
     return this.current?.verb?.() ?? 'interact';
+  }
+
+  /** Full prompt for the selected object's secondary action, or null when it has none right now. */
+  getSecondaryLabel(): string | null {
+    return this.current?.secondaryLabel?.() ?? null;
+  }
+
+  /** Short label key for a touch secondary button. */
+  getSecondaryVerb(): string {
+    return this.current?.secondaryVerb?.() ?? 'LOCK';
+  }
+
+  /** Fire the secondary action on the current candidate (keyboard `L` or the touch LOCK button). */
+  secondary(): void {
+    const it = this.current;
+    if (!it || !it.onSecondary) return;
+    if ((it.secondaryLabel?.() ?? null) === null) return;
+    it.onSecondary();
   }
 
   /**

@@ -54,11 +54,16 @@ const CHECKS = [
   // The consequence of a catch, and that a respawn leaves her able to hunt again: the two things the
   // `game:caught` wiring has to get right, in either direction.
   ['caught', 'caught-check.ts'],
+  ['hiding', 'hiding-check.ts'],
   ['under-bed', 'under-bed-check.ts'],
   // The catch cutscene: the clip must bind to the shipped rig before its timing is worth testing.
   ['kill-clip', 'kill-clip-check.mjs'],
   ['bed-kill-clip', 'bed-kill-clip-check.mjs'],
+  ['wardrobe-kill-clip', 'wardrobe-kill-clip-check.mjs'],
   ['kill', 'kill-check.ts'],
+  // The jumpscare stinger fired by onCaught: shipped asset present, attached to the camera, silent
+  // before decode, and a retrigger stops the previous hit before replaying.
+  ['catch-sting', 'catch-sting-check.ts'],
   ['coffin-burn', 'coffin-burn-check.ts'],
   // Scene-content regressions found in play: the ritual coffin must not auto-open, and its screen
   // must keep offering a way to close after it has been slid open.
@@ -70,6 +75,12 @@ const CHECKS = [
   ['wall-leak', 'wall-leak-check.ts'],
   // A half-open door is a wall where the leaf stands and an opening where it does not.
   ['ajar-door', 'ajar-door-check.ts'],
+  // Player door locks, real-leaf close/open round-trips, and the 5–6 heavy-blow lady breach.
+  ['door-lock', 'door-lock-check.ts'],
+  // Sword must never poke through a locked door she is battering, on any side or walk-cycle frame.
+  ['sword-door', 'sword-door-check.ts'],
+  // Lady defaults to her black-magic room; coffin screen stays closed until digital lock unlocks it.
+  ['lady-home-lock', 'lady-home-lock-check.ts'],
   // The upper flat's imported shell takes the wall texture at install, before the scan has loaded;
   // this pins the in-place adoption that keeps those walls off the procedural canvas.
   ['upper-shell-walls', 'upper-shell-walls-check.ts'],

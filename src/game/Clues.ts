@@ -51,6 +51,7 @@ export const CLUES: Record<string, ClueSpec> = {
       title: 'A note pinned beside the gate',
       sub: 'Pressed flat with a thumbtack',
       style: 'note',
+      inspect: 'paper',
       lines: [
         'Do not open this for him.',
         'He will stand there very politely and say that he only wants to go home. They all say it in the same voice, and I have stopped being able to tell them apart.',
@@ -147,6 +148,7 @@ export const CLUES: Record<string, ClueSpec> = {
     doc: {
       title: "A note in your father's hand",
       style: 'note',
+      inspect: 'paper',
       lines: [
         'If you are reading this, the prediction of that saint was right, and you have really reached here.',
         'Try to find my diary.',
@@ -178,6 +180,7 @@ export const CLUES: Record<string, ClueSpec> = {
     doc: {
       title: 'A scrap of paper',
       style: 'note',
+      inspect: 'coords',
       lines: [`X ${HIDDEN_DOOR_COORDS.x}    Y ${HIDDEN_DOOR_COORDS.y}    Z ${HIDDEN_DOOR_COORDS.z}`],
     },
   },
@@ -195,6 +198,7 @@ export const CLUES: Record<string, ClueSpec> = {
       title: "Father's Diary",
       sub: 'The hidden room, inside the wardrobe',
       style: 'diary',
+      inspect: 'book',
       lines: [
         'You are my son. The woman in this house is your stepmother. I married her after your mother was gone, and I did not know what she was.',
         'WHY SHE WANTS YOU. Her own son died years ago. She is trying to bring him back. Her ritual needs a bali: the death of a male of this family. That is you.',

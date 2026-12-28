@@ -11,7 +11,7 @@
  *   and ModelLoader works out the factor from the file's own bounding box. These assets disagree
  *   about units by three orders of magnitude, and a table of magic numbers would be wrong again the
  *   next time one is re-exported.
- * - **It does not give the daayan behaviour.** She stands in the ritual room playing her clip,
+ * - **It does not give the daayan behaviour.** She starts at DAAYAN_SPAWN in her black magic room,
  *   which is a scare that needs no AI. When the Phase 4 FSM lands it drives this same object.
  *
  * Loading is asynchronous and deliberately off the critical path: the house is playable on the
@@ -23,7 +23,7 @@
 
 import { Box3, Group, Mesh, Vector3, type AnimationClip, type AnimationMixer, type Camera, type MeshBasicMaterial, type MeshLambertMaterial, type Object3D, type Scene, type Texture, type WebGLRenderer } from 'three';
 import { BASE_Y, HALF_T, WALL_H, expandRun, type Segment, type WallRun } from '@/world/HouseLayout';
-import { BACK_DOOR_E, BACK_DOOR_W, BEDROOM, BEDROOM_DOOR, CELLAR_DOOR, GATE, HALLWAY, HALL_WALLS, HID_FLIGHT_X0, HID_STAIR_WELL, KITCHEN_DOOR, LIVING, LIVING_DOOR, POOJA_DOOR, RITUAL_DOOR, ROOMS, STAIR_DOOR, STORE_DOOR, UPPER, UPPER_DOOR, UPPER_INNER, UPPER_INNER_CUT, UP_HIDDEN_CUT, UP_HIDDEN_DOOR, UP_HIDDEN_H, UP_HIDDEN_Y, UP_Y } from '@/world/HouseRooms';
+import { BACK_DOOR_E, BACK_DOOR_W, BEDROOM, BEDROOM_DOOR, DAAYAN_SPAWN, CELLAR_DOOR, GATE, HALLWAY, HALL_WALLS, HID_FLIGHT_X0, HID_STAIR_WELL, KITCHEN_DOOR, LIVING, LIVING_DOOR, POOJA_DOOR, RITUAL_DOOR, RITUAL_KEYPAD, ROOMS, STAIR_DOOR, STORE_DOOR, UPPER, UPPER_DOOR, UPPER_INNER, UPPER_INNER_CUT, UP_HIDDEN_CUT, UP_HIDDEN_DOOR, UP_HIDDEN_H, UP_HIDDEN_Y, UP_Y } from '@/world/HouseRooms';
 import type { AABB } from '@/player/FPController';
 import { aabbOf, leafBoxes } from '@/world/Fixtures';
 import { fitToBox, fitToHeight, playClip, type ModelLoader } from '@/world/ModelLoader';
@@ -113,6 +113,12 @@ export interface ModelPlacement {
    * opening one takes its leaf out of the walk path, so the 0.70 m is there to spend.
    */
   leaf?: number;
+  /**
+   * This leaf is armed at runtime by LockableDoor (`swingDoor` rows keep no fixed static slab).
+   * The door controller owns its pivot, shut blocker, moving-leaf keep-outs and near-plane hiding, so
+   * ModelProps must not push static ajar `leafSolids` that would remain behind after the door swings.
+   */
+  swingDoor?: boolean;
   /**
    * Delete these subtrees before anything is measured. Prefixes of node names.
    *
@@ -1007,7 +1013,9 @@ export const MODEL_PLACEMENTS: ModelPlacement[] = [
   // copied from: clone(true) shares materials and brighten() dedups per material, so the first of the two
   // to be placed sets the factor for both.
   //
-  // Ajar rather than shut, and with no blocker, which is this house's policy for interior leaves: a shut
+  // Placed ajar; LockableDoor arms it in `placed-open` mode so it starts in this exact pose with no
+  // blocker and can then be closed and locked on demand. The historical fixed-ajar note below still
+  // explains why its OPEN pose sits at this angle: a shut
   // door needs an open/close tap on every threshold and buys nothing. yaw -1.0 rad swings the leaf 57 deg
   // into the room off a notional hinge at the west jamb -- at 2.15 tall it is 1.074 wide, and centred at
   // (-5.51, 3.05) its hinge edge lands on (-5.80, 2.60), which is BEDROOM_DOOR's west jamb exactly, and its
@@ -1021,13 +1029,13 @@ export const MODEL_PLACEMENTS: ModelPlacement[] = [
   // stop at x -5.85 and restart at x -4.25, and the leaf lives between them at x -5.80 .. -5.22. All that
   // is left is the header, at y 2.1 .. 3.0, and the leaf is 2.15 tall: a 5 cm sliver of its top corner,
   // above head height, inside a doorway, on the hinge side. Not worth a millimetre of anything.
-  { name: 'door-inner.glb', id: 'door-bedroom', clone: true, height: 2.15, x: -5.51, z: 3.05, yaw: -1.0, leaf: 4, albedo: 2.0 },
+  { name: 'door-inner.glb', id: 'door-bedroom', clone: true, height: 2.15, x: -5.51, z: 3.05, yaw: -1.0, swingDoor: true, albedo: 2.0 },
 
   // The living-room leaf uses the same clean imported door as the bedroom. Both openings are 1.6 x
   // 2.1 m, so the bedroom's measured west-jamb placement carries across exactly: at 2.15 m tall the
   // leaf is 1.074 m wide, yaw -1.0 puts its hinge on x = 4.20 / z = 2.60, and leaves 1.02 m clear to
   // walk through. Its distinct id prevents the upper-flat interaction arm from treating it as that door.
-  { name: 'door-inner.glb', id: 'door-living', clone: true, height: 2.15, x: LIVING_DOOR.x - 0.51, z: LIVING_DOOR.z + 0.45, yaw: -1.0, leaf: 4, albedo: 2.0 },
+  { name: 'door-inner.glb', id: 'door-living', clone: true, height: 2.15, x: LIVING_DOOR.x - 0.51, z: LIVING_DOOR.z + 0.45, yaw: -1.0, swingDoor: true, albedo: 2.0 },
 
   /**
    * The rear wing's five leaves. Until now those doorways were holes: the wall runs cut the openings
@@ -1051,17 +1059,18 @@ export const MODEL_PLACEMENTS: ModelPlacement[] = [
    *   1.0 - pi is 57 deg off the wall the other way. Three identical doors down one corridor wall is
    *   the one thing that would read as generated rather than built.
    *
-   * Ajar, no blocker, no interaction: this house's policy for interior leaves. The distinct ids are
+   * Initially ajar; LockableDoor hooks these `swingDoor` ids so they start in the placed pose and gain
+   * close/lock/open interaction once loaded. The distinct ids are
    * load-bearing — `door-inner.glb` is the name armInnerDoor() answers to in HouseScene, and it
    * hard-codes the upper flat's geometry, so an id-less clone here would be hinged one storey up.
    * albedo matches the two rows above for the reason those match each other: clone(true) shares
    * materials and brighten() dedups per material, so whichever is placed first sets the factor for all.
    */
-  { name: 'door-inner.glb', id: 'door-back-w', clone: true, height: 2.15, x: BACK_DOOR_W.x - 0.51, z: BACK_DOOR_W.z + 0.45, yaw: -1.0, leaf: 4, albedo: 2.0 },
-  { name: 'door-inner.glb', id: 'door-back-e', clone: true, height: 2.15, x: BACK_DOOR_E.x - 0.51, z: BACK_DOOR_E.z + 0.45, yaw: -1.0, leaf: 4, albedo: 2.0 },
-  { name: 'door-inner.glb', id: 'door-kitchen', clone: true, height: 2.15, x: KITCHEN_DOOR.x - 0.41, z: KITCHEN_DOOR.z + 0.45, yaw: -1.0, leaf: 4, albedo: 2.0 },
-  { name: 'door-inner.glb', id: 'door-pooja', clone: true, height: 2.15, x: POOJA_DOOR.x + 0.41, z: POOJA_DOOR.z + 0.45, yaw: 1.0 - Math.PI, leaf: 4, albedo: 2.0 },
-  { name: 'door-inner.glb', id: 'door-store', clone: true, height: 2.15, x: STORE_DOOR.x - 0.41, z: STORE_DOOR.z + 0.45, yaw: -1.0, leaf: 4, albedo: 2.0 },
+  { name: 'door-inner.glb', id: 'door-back-w', clone: true, height: 2.15, x: BACK_DOOR_W.x - 0.51, z: BACK_DOOR_W.z + 0.45, yaw: -1.0, swingDoor: true, albedo: 2.0 },
+  { name: 'door-inner.glb', id: 'door-back-e', clone: true, height: 2.15, x: BACK_DOOR_E.x - 0.51, z: BACK_DOOR_E.z + 0.45, yaw: -1.0, swingDoor: true, albedo: 2.0 },
+  { name: 'door-inner.glb', id: 'door-kitchen', clone: true, height: 2.15, x: KITCHEN_DOOR.x - 0.41, z: KITCHEN_DOOR.z + 0.45, yaw: -1.0, swingDoor: true, albedo: 2.0 },
+  { name: 'door-inner.glb', id: 'door-pooja', clone: true, height: 2.15, x: POOJA_DOOR.x + 0.41, z: POOJA_DOOR.z + 0.45, yaw: 1.0 - Math.PI, swingDoor: true, albedo: 2.0 },
+  { name: 'door-inner.glb', id: 'door-store', clone: true, height: 2.15, x: STORE_DOOR.x - 0.41, z: STORE_DOOR.z + 0.45, yaw: -1.0, swingDoor: true, albedo: 2.0 },
 
   /**
    * The cellar and basement leaves, replacing the last two procedural ones — HouseScene's doorLeaves
@@ -1096,13 +1105,15 @@ export const MODEL_PLACEMENTS: ModelPlacement[] = [
    *   z 0.3..1.134 is in the cellar's documented-clear south strip, so the walkable lane from the stair to
    *   the ritual door (z 1.0..2.6) keeps its full width.
    *
-   * Ajar with no blocker, no interaction and no arm, which is this house's policy for interior leaves.
+   * Cellar starts ajar and is armed by LockableDoor (`swingDoor: true`, no static slab). The 2.0 m wide
+   * basement landing doorway stays fixed ajar: its 1.01 m leaf is half that opening, so closing it would
+   * either stretch it beyond recognition or leave half a hole behind an invisible blocker.
    * The distinct ids are load-bearing twice over: they keep the loader from moving the upper flat's front
    * door out of its frame instead of copying it, and they keep armUpperDoor() — which hooks on the placed
    * id and hard-codes UPPER_DOOR — from hinging a leaf that stands two storeys below it. albedo matches
    * that row for the reason door-bedroom's matches its own: clone(true) shares materials.
    */
-  { name: 'door.glb', id: 'door-cellar', clone: true, drop: ['frame'], height: 2.15, x: -8.5751, z: 0.7729, yaw: Math.PI / 2 + 1.0, leaf: 4, albedo: 2.0 },
+  { name: 'door.glb', id: 'door-cellar', clone: true, drop: ['frame'], height: 2.15, x: -8.5751, z: 0.7729, yaw: Math.PI / 2 + 1.0, swingDoor: true, albedo: 2.0 },
   { name: 'door.glb', id: 'door-basement', clone: true, drop: ['frame'], height: 2.15, x: -14.0851, y: BASE_Y, z: 0.7168, yaw: Math.PI / 2 - 0.6, leaf: 4, albedo: 2.0 },
 
   // Noise prop three, on the bare boards between the room's centre and the east wall — the one
@@ -1277,15 +1288,19 @@ export const MODEL_PLACEMENTS: ModelPlacement[] = [
   { name: 'closet-old.glb', height: 2.1179, x: 4.4, z: 16.65, collide: true, albedo: 1.6, shadow: 1 },
 
   // --- The wake room: this store room is where the player wakes (SPAWN, HouseRooms) ---
-  // Both files below are byte-identical copies of ones used upstairs (bed-old.glb, cabinet-animated.glb).
-  // The loader caches by file and hands every row the same Group, so a second row on the same file would
-  // re-fit the first one (see the hidden wardrobe's note); a copy gets its own cache entry.
+  // cabinet-wake is a byte-identical copy of cabinet-animated.glb so each row gets its own cache entry.
   //
-  // The old bed, along the east wall in the south-east corner, head to the north wall. Fitted 0.786 x
-  // 1.756 x 0.682 (z longest, headboard at the file's -z end, so yaw pi puts it at +z). x 8.4 spans
-  // 8.007 .. 8.793 against the east facing's front at 8.84, z 15.9 spans 15.022 .. 16.778 against the
-  // north facing's front at 17.04. No `id`, so BED_NAMES matches the file name and it is a hiding place.
-  { name: 'bed-old-wake.glb', height: 1.7557, x: 8.4, z: 15.9, yaw: Math.PI, collide: true, albedo: 1.8, shadow: 1 },
+  // The hospital bed replaces bed-old-wake.glb in the north-east corner, head to the north wall.
+  // `bed-hospital.glb` is reused via `clone: true` (shares geometry/materials with the basement copy,
+  // zero extra GPU memory). Because this row appears before the basement row and clones, the cached
+  // Group stays unrotated for the basement. Fitted 2.000 x 1.496 x 1.316 (x longest, pillow at -x,
+  // open -z sheet edge clearing y 0.309 m, longer +z drape down to 0.214 m). yaw +pi/2 turns the
+  // pillow to +z (north facing at 17.04), the open edge to -x (into the room for hiding), and the
+  // long drape to +x (against the east facing at 8.84). x 8.14 spans 7.482 .. 8.798 (4.2 cm off
+  // east facing), z 16.0 spans 15.000 .. 17.000 (4.0 cm off north facing, 0.28 m north of
+  // cabinet-wake). `id: 'bed-hospital-wake'` is listed in Hiding.ts BED_NAMES so it stays hideable.
+  // No `albedo`, matching the basement copy (clone shares materials).
+  { name: 'bed-hospital.glb', id: 'bed-hospital-wake', clone: true, height: 2.0, x: 8.14, z: 16.0, yaw: Math.PI / 2, collide: true, shadow: 1 },
   // The bedside cabinet beside it, doors to the west. Fitted 0.682 x 0.85 x 0.644 at yaw pi (the file's
   // door faces +x, so pi turns it into the room): x 8.129 .. 8.811 is 3 cm off the east facing, z 14.078 ..
   // 14.722 leaves 0.30 m to the bed's foot. One top drawer, and a door over two cells: the drawer's floor is
@@ -1448,14 +1463,13 @@ export const MODEL_PLACEMENTS: ModelPlacement[] = [
     albedo: 1.8,
     drop: ['Plane011'],
   },
-  // The digital lock on the basement wall, just north of the ritual screen, keys facing east into the
-  // basement. Sketchfab "CC0 - Keypad Door Lock" by plaggy (CC-BY). The file's keys face +z, so yaw pi/2
-  // turns them to +x. Fitted 0.2 m tall (0.14 wide, 0.059 deep), measured with tools/.place.mjs: x spans
-  // -21.835 .. -21.775, so its back is 5 mm proud of the damaged-wall facing's front at -21.84 and it sits
-  // flat on the wall rather than in it. z 3.45 .. 3.59 clears the opening's jamb at 3.2. y BASE_Y + 1.2 ..
-  // + 1.4, centred on the old panel's height (BASE_Y + 1.3). HouseScene's 'basement.screen-lock' prompt
-  // anchors on its face (LOCK_PANEL).
-  { name: 'keypad-wall.glb', id: 'keypad-wall', height: 0.2, x: -21.805, y: BASE_Y + 1.2, z: 3.52, yaw: Math.PI / 2, albedo: 1.3, maxEyeY: -0.2 },
+  // The digital lock on the basement wall, north of the sliding leaf's full open travel, keys facing
+  // east into the basement. Sketchfab "CC0 - Keypad Door Lock" by plaggy (CC-BY). The file's keys face
+  // +z, so yaw pi/2 turns them to +x. Fitted 0.2 m tall (0.14 wide, 0.059 deep): x spans -21.835 ..
+  // -21.775, back 5 mm proud of the damaged-wall facing at -21.84. Position comes from RITUAL_KEYPAD
+  // (shared with HouseScene's LOCK_PANEL prompt): old z 3.52 was hidden by the right leaf once open
+  // (leaf reaches z 3.863); at z 4.10 the keypad is 4.03..4.17, clear of the leaf at every frame.
+  { name: 'keypad-wall.glb', id: 'keypad-wall', height: 0.2, x: RITUAL_KEYPAD.x, y: RITUAL_KEYPAD.y, z: RITUAL_KEYPAD.z, yaw: Math.PI / 2, albedo: 1.3, maxEyeY: -0.2 },
   // Heavy industrial metal mechanical table for the basement workshop.
   {
     name: 'table-mechanical.glb',
@@ -1636,10 +1650,10 @@ export const MODEL_PLACEMENTS: ModelPlacement[] = [
    * would clamp to white and turn bone into paper.
    */
   { name: 'skeleton.glb', height: 1.75, x: -26.8, y: BASE_Y + 0.03, z: 2.3, pitch: -Math.PI / 2 },
-  // Far corner, turned toward the altar rather than toward the door: the player should find her
-  // already occupied, not waiting for them. 1.85 rather than a human 1.7 so she reads as taller than
-  // the player the moment she is seen; the ritual room's ceiling is 2.8 above BASE_Y, and her
-  // footprint at this height stays clear of the west wall at x = -30. The sword in her hand is
+  // Her default home is her own black magic room (BLACK), not the coffin room — see DAAYAN_SPAWN in
+  // HouseRooms. She stands in the open floor north-east of the hospital gurney facing her doorway; the
+  // coffin/ritual room stays behind its locked paper screen until the player enters the digital code.
+  // 1.85 rather than a human 1.7 so she reads as taller than the player. The sword in her hand is
   // measured in her own bone units, so it grows with her — see DaayanSword.
   //
   // 0.45 on the shadow, the smallest fraction in the file, because her box is the widest overstatement
@@ -1649,7 +1663,7 @@ export const MODEL_PLACEMENTS: ModelPlacement[] = [
   //
   // No `clip`: DaayanAI owns her only mixer. A second placement mixer can overwrite a held kill pose
   // when the AI skips an unchanged-value write.
-  { name: 'daayan.glb', height: 1.85, x: -28.4, y: BASE_Y, z: 4.3, yaw: 2.41, shadow: 0.45 },
+  { name: 'daayan.glb', height: 1.85, x: DAAYAN_SPAWN.x, y: DAAYAN_SPAWN.y, z: DAAYAN_SPAWN.z, yaw: DAAYAN_SPAWN.yaw, shadow: 0.45 },
   // arms.glb is not here either — it is the player's own arm now, on the camera. See HeldLantern.
 
   // --- Upper storey (see UP_SHAFT and UPPER in HouseRooms) ---
@@ -2142,7 +2156,7 @@ export interface ModelPropsHandles {
    * a body walking through the slab. She has no eye to keep out of it and a narrower body, so for her the
    * leaf is a wall and the gap beside it is the way through.
    */
-  leafSolids: readonly AABB[];
+  leafSolids: AABB[];
   /**
    * Pay every placed model's first-draw cost now, behind the title screen, instead of at the moment
    * the player walks into it. See the comment on the implementation for what that cost is and why the
@@ -2845,9 +2859,10 @@ export function installModels(
         // After the add and the fit, for the same reason as the two above: it reads matrixWorld. Over
         // the whole root, since a `leaf` row is all leaf — and held, not pushed into `aabbs`, because
         // this is a keep-out for the eye alone. See ModelPlacement.leaf.
-        const keep = p.leaf !== undefined ? leafBoxes([root], p.leaf) : undefined;
-        // And the finer trace of the same slab for Daayan's body. See `ModelPropsHandles.leafSolids`.
-        if (p.leaf !== undefined) leafSolids.push(...leafBoxes([root], LEAF_SOLID_SEGS));
+        const keep = p.leaf !== undefined && p.swingDoor !== true ? leafBoxes([root], p.leaf) : undefined;
+        // And the finer trace of the same slab for Daayan's body. Swinging doors are traced by their
+        // live controller instead, because a static slab would stay at the initial ajar angle.
+        if (p.leaf !== undefined && p.swingDoor !== true) leafSolids.push(...leafBoxes([root], LEAF_SOLID_SEGS));
         const entry: Placed = { root, centre: new Vector3(p.x, floor + box.height / 2, p.z) };
         if (keep !== undefined) entry.leafKeep = keep;
         if (p.shadow !== undefined) {

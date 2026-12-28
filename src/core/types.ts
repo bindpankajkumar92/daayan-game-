@@ -24,7 +24,22 @@ export type GameEventMap = {
   'noise:emitted': { pos: Vec3; radius: number; kind: 'footstep' | 'door' | 'object' | 'impact' | 'cat' };
   'noise:alert': { pos: Vec3; level: number };
   'item:collected': { id: EntityId; kind: 'key' | 'item' };
-  'door:state': { id: EntityId; state: 'locked' | 'unlocked' | 'open' | 'closed' | 'slam' };
+  'door:state': { id: EntityId; state: 'locked' | 'unlocked' | 'open' | 'closed' | 'slam'; pos?: Vec3 };
+  /**
+   * Daayan attacking a player-locked door. This is deliberately NOT `noise:emitted`: her own racket
+   * must never fill the player's noise bar or make her investigate herself. Audio subscribes here.
+   * `pos` is where this cue is heard (her position for creepy vocals, the door for impacts); `doorPos`
+   * is always the door centre. Phases run start → bang/voice* → breach → end, or end on cancel.
+   */
+  'daayan:door-pounding': {
+    phase: 'start' | 'bang' | 'voice' | 'breach' | 'end';
+    doorId: EntityId;
+    pos: Vec3;
+    doorPos: Vec3;
+    hit: number;
+    totalHits: number;
+    intensity: number;
+  };
   'puzzle:solved': { id: EntityId };
   'gate:progress': { locksRemaining: number };
   'player:hidden': { hidden: boolean; spotId: EntityId };

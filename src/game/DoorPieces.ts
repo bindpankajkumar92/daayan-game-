@@ -12,11 +12,13 @@
  * as she walks up to it. A blocker that is *not* registered (the ritual screen, the hidden door) stays
  * shut to her: the screen can be closed on her, and the hidden door waits for the player's coordinates.
  *
- * Two kinds, because they are different things:
+ * Three kinds, because they are different things:
  *   - `block`: the box across the opening. Solid to her while the door is shut.
  *   - `leaf`: a swinging leaf's keep-out. It exists so the *player's eye* stays out of the slab and the
- *     player's capsule has a channel to walk round it. She has no eye to keep out, and a swung leaf is
- *     not a wall, so her body ignores these.
+ *     player's capsule has a channel to walk round it. Her body ignores these.
+ *   - `npc-leaf`: live swung-door slab boxes for Daayan's body alone (never added to player `aabbs`).
+ *     NavGrid still skips them so doorways stay routable, while BodyCollision blocks her from walking
+ *     through an open door leaf.
  *
  * Kept in `game/` rather than next to either user: the world's door modules mark, the AI reads, and
  * neither should import the other.
@@ -24,7 +26,7 @@
 
 import type { AABB } from '@/player/FPController';
 
-export type DoorPieceKind = 'block' | 'leaf';
+export type DoorPieceKind = 'block' | 'leaf' | 'npc-leaf';
 
 const pieces = new WeakMap<AABB, DoorPieceKind>();
 
@@ -44,10 +46,23 @@ export function doorPieceKind(box: AABB): DoorPieceKind | undefined {
 
 /** A door she may open for herself. */
 export interface NpcDoor {
+  /** Stable door/interaction id, used for audio cues and debug readouts. */
+  id?: string;
   /** The blocker across the opening. While the door is shut it stands at the door's own height. */
   block: AABB;
-  /** Swing the door open, with no toast: the player did not do this. A no-op while it moves or is open. */
+  /**
+   * Swing the door open, with no toast: the player did not do this. A no-op while it moves, is open,
+   * or is player-locked (`isLocked` true). Use `forceOpen` when a lock has been forced.
+   */
   open: () => void;
+  /** True while the player's bolt is engaged. Unlocked doors omit this and behave as before. */
+  isLocked?: () => boolean;
+  /** True while a player-initiated or forced swing is still in flight. */
+  isBusy?: () => boolean;
+  /** Break through a player-locked door: clears the lock and swings the leaf open. */
+  forceOpen?: () => void;
+  /** Physical jolt on a locked leaf when she lands a heavy blow against it. */
+  shake?: (intensity?: number) => void;
 }
 
 /** True while a door's blocker is standing, i.e. the door is shut. Open ones are dropped to y -60. */

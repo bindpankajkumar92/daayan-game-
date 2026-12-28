@@ -1,10 +1,8 @@
-/** Structural and evaluated-pose checks for the dedicated under-bed sword clip. */
+/** Structural and evaluated-pose checks for the swordless under-bed upside-down jumpscare clip. */
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  AnimationMixer, Group, MathUtils, Matrix4, Object3D, Quaternion, Vector3,
-} from 'three';
+import { AnimationMixer, Matrix4, Object3D, Quaternion, Vector3 } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -67,97 +65,81 @@ const moving = (name) => {
   return false;
 };
 for (const name of [
+  'CC_Base_Hip_02.position',
+  'CC_Base_Hip_02.quaternion',
   'CC_Base_Spine01_034.quaternion',
   'CC_Base_Spine02_035.quaternion',
+  'CC_Base_NeckTwist01_036.quaternion',
   'CC_Base_Head_038.quaternion',
+  'CC_Base_L_Upperarm_050.quaternion',
   'CC_Base_R_Upperarm_078.quaternion',
-  'CC_Base_R_Forearm_079.quaternion',
-  'CC_Base_R_Hand_083.quaternion',
   'CC_Base_L_Thigh_04.quaternion',
   'CC_Base_R_Thigh_018.quaternion',
 ]) check(`${name} is animated`, moving(name));
-check('pelvis changes position for the climb', moving('CC_Base_Hip_02.position'));
-check('standing left-arm grab is absent', !moving('CC_Base_L_Upperarm_050.quaternion') &&
-  !moving('CC_Base_L_Forearm_051.quaternion'));
 
+const fitScale = 1.85 / 3.3496;
 const root = buildRig(modelJson);
-const hand = root.getObjectByName('CC_Base_R_Hand_083');
-// The same measured sword transform used by DaayanSword and the author script.
-const mesh = new Group();
-mesh.position.set(0, -0.25, 0);
-mesh.rotation.y = MathUtils.degToRad(-90);
-const blade = new Group();
-blade.rotation.z = Math.PI / 2;
-blade.add(mesh);
-const holder = new Group();
-holder.position.set(3.385, -0.012, -5.208);
-holder.rotation.set(MathUtils.degToRad(-76.73), MathUtils.degToRad(-2.12), MathUtils.degToRad(77.03));
-holder.scale.setScalar(42);
-holder.add(blade);
-hand.add(holder);
-const tip = new Object3D();
-tip.position.set(0, 1.954, 0);
-mesh.add(tip);
 const mixer = new AnimationMixer(root);
 mixer.clipAction(clip).play();
 const head = root.getObjectByName('CC_Base_Head_038');
-const pos = (name) => root.getObjectByName(name).getWorldPosition(new Vector3());
+const pos = (name) => root.getObjectByName(name).getWorldPosition(new Vector3()).multiplyScalar(fitScale);
 function sample(time) {
   mixer.setTime(time);
   root.updateMatrixWorld(true);
 }
-function invertedness() {
-  return new Vector3(0, 1, 0).applyQuaternion(head.getWorldQuaternion(new Quaternion())).y;
+function headAxes() {
+  const q = head.getWorldQuaternion(new Quaternion());
+  return {
+    upY: new Vector3(0, 1, 0).applyQuaternion(q).y,
+    fwdZ: new Vector3(0, 0, 1).applyQuaternion(q).z,
+  };
 }
 
 const HIP = 'CC_Base_Hip_02';
 const HEAD = 'CC_Base_Head_038';
 const FEET = ['CC_Base_L_Foot_06', 'CC_Base_R_Foot_021'];
+
 sample(0);
 const hipStart = pos(HIP);
-const headStart = pos(HEAD);
 const feetStart = FEET.map(pos);
-sample(0.3);
-FEET.forEach((name, i) => check(`${name} rises during the climb`, pos(name).y > feetStart[i].y + 0.4,
-  `${(pos(name).y - feetStart[i].y).toFixed(3)} rig units up`));
-sample(0.42);
-const hipOnBed = pos(HIP);
-const climbTravel = Math.hypot(hipOnBed.x - hipStart.x, hipOnBed.z - hipStart.z);
-check('pelvis moves forward onto the mattress', climbTravel > 0.6, `${climbTravel.toFixed(3)} rig units`);
-check('pelvis settles at mattress level', hipOnBed.y > 1.65 && hipOnBed.y < 1.9,
-  `${hipOnBed.y.toFixed(3)} rig units`);
-const feetOnBed = FEET.map(pos);
-FEET.forEach((name, i) => check(`${name} lands above the mattress`, feetOnBed[i].y > 1.7,
-  `${feetOnBed[i].y.toFixed(3)} rig units`));
-sample(0.45);
-check('face is still upright immediately before the jump scare', invertedness() > 0.8,
-  `up Y ${invertedness().toFixed(3)}`);
-sample(0.52);
-check('face snaps upside down within 0.07 clip seconds', invertedness() < -0.9,
-  `up Y ${invertedness().toFixed(3)}`);
-sample(0.7);
-const headPeek = pos(HEAD);
-check('inverted head hangs below the pelvis', headPeek.y < hipOnBed.y - 0.35,
-  `${(hipOnBed.y - headPeek.y).toFixed(3)} rig units below`);
-check('inverted head hangs below mattress height', headPeek.y < 1.45,
-  `${headPeek.y.toFixed(3)} rig units`);
-check('head snaps toward the player over the bedside', headPeek.z - headStart.z > 0.7,
-  `${(headPeek.z - headStart.z).toFixed(3)} rig units forward`);
-check('peek is genuinely inverted', invertedness() < -0.9, `up Y ${invertedness().toFixed(3)}`);
-sample(1.05);
-check('creepy eye-contact pose holds before the strike', pos(HEAD).distanceTo(headPeek) < 0.01,
-  `${pos(HEAD).distanceTo(headPeek).toFixed(4)} rig units drift`);
-sample(1.25);
-FEET.forEach((name, i) => check(`${name} stays on the mattress through impact`,
-  pos(name).distanceTo(feetOnBed[i]) < 0.01, `${pos(name).distanceTo(feetOnBed[i]).toFixed(4)}`));
-check('face remains inverted for the sword strike', invertedness() < -0.9,
-  `up Y ${invertedness().toFixed(3)}`);
-const impact = tip.getWorldPosition(new Vector3());
-// Authoring coordinates: 27 cm eye height and a 1.05 m anchor, converted by the model's fit scale.
-const expected = new Vector3(0, 0.489, 1.901);
-check('sword tip reaches the under-bed camera at impact', impact.distanceTo(expected) < 0.03,
-  `error ${impact.distanceTo(expected).toFixed(4)} rig units`);
-check('impact has a real keyframe', track('CC_Base_R_Hand_083.quaternion').times.some((t) => Math.abs(t - 1.25) < 1e-5));
 
-console.log(failures === 0 ? '\nINVERTED BEDSIDE CLIP OK' : `\n${failures} BEDSIDE CLIP CHECK(S) FAILED`);
+// 1. Climb up onto the bed.
+sample(0.25);
+check('left foot lifts visibly onto mattress during climb', pos(FEET[0]).y > feetStart[0].y + 0.35,
+  `${(pos(FEET[0]).y - feetStart[0].y).toFixed(3)} m up`);
+sample(0.50);
+const hipOnBed = pos(HIP);
+const feetOnBed = FEET.map(pos);
+check('pelvis moves forward onto the mattress', hipOnBed.z - hipStart.z > 0.35,
+  `${(hipOnBed.z - hipStart.z).toFixed(3)} m`);
+FEET.forEach((name, i) => check(`${name} lands on top of the mattress`, feetOnBed[i].y > 0.54,
+  `${feetOnBed[i].y.toFixed(3)} m`));
+
+// 2. Suspense beat: head stays upright & high above bed edge before the jumpscare drop.
+sample(0.66);
+check('head is still upright during suspense beat', headAxes().upY > 0.8, `upY ${headAxes().upY.toFixed(3)}`);
+check('head stays hidden above mattress lip before drop', pos(HEAD).y > 1.2, `${pos(HEAD).y.toFixed(3)} m`);
+
+// 3. Sudden upside-down drop (0.72 -> 0.82 clip = 0.20 s wall at 0.5x).
+sample(0.85);
+const headPeek = pos(HEAD);
+const axesPeek = headAxes();
+check('face snaps completely upside down', axesPeek.upY < -0.95, `upY ${axesPeek.upY.toFixed(3)}`);
+check('inverted face stares directly toward the player (+Z)', axesPeek.fwdZ > 0.95, `fwdZ ${axesPeek.fwdZ.toFixed(3)}`);
+check('inverted head plunges below bed-horror underside rail (0.369 m)', headPeek.y < 0.35 && headPeek.y > 0.18,
+  `${headPeek.y.toFixed(3)} m`);
+check('inverted head clears the bed edge toward the camera line', headPeek.z < 0.42,
+  `z=${headPeek.z.toFixed(3)} m (edge at 0.48 m)`);
+FEET.forEach((name, i) => check(`${name} stays planted on mattress during hang`,
+  pos(name).distanceTo(feetOnBed[i]) < 0.01, `drift ${pos(name).distanceTo(feetOnBed[i]).toFixed(4)} m`));
+
+// 4. Held creepy stare + final slight lunge toward player.
+sample(1.30);
+check('inverted eye contact holds cleanly below bed lip', pos(HEAD).y < 0.35 && headAxes().upY < -0.95,
+  `y=${pos(HEAD).y.toFixed(3)} upY=${headAxes().upY.toFixed(3)}`);
+sample(1.75);
+check('final lunge pulls inverted face closer to the lens', pos(HEAD).z > headPeek.z + 0.08,
+  `${headPeek.z.toFixed(3)} -> ${pos(HEAD).z.toFixed(3)} m`);
+
+console.log(failures === 0 ? '\nUPSIDE-DOWN BEDSIDE JUMPSCARE CLIP OK' : `\n${failures} BEDSIDE CLIP CHECK(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

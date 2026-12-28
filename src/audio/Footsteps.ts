@@ -29,8 +29,8 @@ import type { Camera, PositionalAudio } from 'three';
 import type { GameAudio, SoundTune } from '@/audio/AudioManager';
 import { globalBus } from '@/core/EventBus';
 
-/** step-1 .. step-9, as cut out of sounds/walking by tools/prep-audio.mjs. */
-const STEP_FILES = Array.from({ length: 9 }, (_, i) => `step-${i + 1}.mp3`);
+/** wood-step-1 .. wood-step-8, sliced cleanly from sounds/game-sfx-library/creaky_wood_footstep.mp3. */
+const STEP_FILES = Array.from({ length: 8 }, (_, i) => `wood-step-${i + 1}.mp3`);
 
 /**
  * Full volume at any distance the camera could put these at, and `volume` is the loudest a step gets —

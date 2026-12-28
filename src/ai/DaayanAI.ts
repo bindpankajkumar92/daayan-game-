@@ -34,7 +34,17 @@ import { buildStates } from './States';
 import { Locomotion, profileFor } from './Locomotion';
 import { moveBody } from './BodyCollision';
 import { isShut, type NpcDoor } from '@/game/DoorPieces';
+import { DoorPounding, type DoorPoundingSignal } from './DoorPounding';
+import { SwordDoorGuard } from './SwordDoorGuard';
 import { DaayanDebug, type DebugInfo } from './Debug';
+import {
+  WARDROBE_ANCHOR_DISTANCE,
+  WARDROBE_APPROACH_START,
+  WARDROBE_LUNGE_DURATION,
+  WARDROBE_LUNGE_END_DISTANCE,
+  type WardrobeKillPose,
+} from './DaayanKill';
+import { DaayanMawTeeth } from './DaayanMawTeeth';
 
 /**
  * A fresh `Vec3`.
@@ -49,15 +59,31 @@ const v = (x: number, y: number, z: number): Vec3 => new Vector3(x, y, z);
 /** A hiding spot the search behaviour should check (§14). */
 export interface HidingSpotRef {
   id: string;
+  /** Accessible point of the spot (`use` for a bed, mid-height centre for a wardrobe). */
   position: Vec3;
   /** Optional for older test fixtures and non-bed search points. */
   kind?: 'bed' | 'wardrobe';
+  /*
+   * Wardrobe metadata from Hiding.getSpots(). Optional so bed spots and older fixtures need none;
+   * a wardrobe without it falls back to the defaults documented on `spotFloorY` / `spotFront`.
+   */
+  floorY?: number;
+  /** Unit horizontal direction out of the doors. */
+  front?: Vec3;
+  /** Standing position in front of the doors, on the floor. */
+  stand?: Vec3;
+  /** The hidden player's camera eye inside the wardrobe. */
+  eye?: Vec3;
 }
 
 /** A standing lady can reach beneath a bed without passing her eye-to-eye attack test. */
 export const BED_CATCH_RANGE = 1.7;
 /** Close-range discovery after the hide; a witnessed entry uses her full vision range. */
 const BED_NOTICE_RANGE = 6;
+/** Same reach for a wardrobe: the pocket sits behind a 0.35 m-deep cabinet the player is inside. */
+export const WARDROBE_CATCH_RANGE = 1.7;
+/** Close-range discovery for a wardrobe; a witnessed entry uses her full vision range. */
+const WARDROBE_NOTICE_RANGE = 6;
 
 export interface DaayanAIDeps {
   /** Her model root, once the async placement has landed. Null until then. */
@@ -96,15 +122,12 @@ export interface DaayanAIDeps {
   /**
    * Whether she is free to leave the room she starts in. Defaults to always true.
    *
-   * The nav grid is baked **once**, at construction, from the colliders that exist then — and the
-   * ritual room's door is one of them. So while that door is shut, the doorway is a wall in her graph
-   * and she cannot path out of the room at all, no matter what she decides. The consequence in play
-   * was that an ambient footstep anywhere in the house woke her, she went to patrol, could not leave,
-   * and the player found her already standing outside the sealed door.
+   * For callers that spawn her inside a sealed room whose door is closed in her nav grid: waking her
+   * early would send her walking into the sealed door, so she stays asleep until the predicate is true.
+   * The predicate lives with the scene (which owns the door state) rather than as a stale boolean copy.
    *
-   * This gate is the honest fix: the scene owns whether the door is open, so the scene says so, and
-   * she stays asleep until it does. A predicate rather than a flag because the door's state lives in
-   * the scene and she should not hold a stale copy of it.
+   * The shipped house does NOT pass this gate: she spawns in her own black magic room whose doorway is
+   * open, and the coffin room's closed screen must not gate her waking. Kept generic for tests/callers.
    *
    * Optional, and **omitting it means "no gate"** — the check is `=== false`, not a truthiness test.
    * Written the obvious way (`if (!canRoam?.())`) an omitted predicate reads as a closed door and she
@@ -128,6 +151,14 @@ const CLIP_REFERENCE_SPEED = 1.05;
 
 /** How close she must be to a shut door of hers, in metres from its blocker, before she opens it. */
 const DOOR_OPEN_RANGE = 1.1;
+/** Distance from a locked blocker's face at which she begins her assault (before crowding the leaf). */
+const DOOR_BREACH_RANGE = 1.85;
+/** Feet distance from the blocker's face maintained while battering — she strikes, never walks inside it. */
+const BREACH_STANDOFF_MIN = 0.85;
+const BREACH_STANDOFF_MAX = 1.3;
+const BREACH_STANDOFF_SPEED = 2.0;
+/** Beyond this she has been pulled away from the door and abandons a half-finished assault. */
+const DOOR_BREACH_ABORT_RANGE = 2.5;
 
 /** How long a displacement window lasts for stuck detection, in seconds. */
 const STUCK_WINDOW = 1.0;
@@ -169,15 +200,31 @@ export class DaayanAI {
   private killClip: import('three').AnimationClip | null = null;
   private bedKillAction: import('three').AnimationAction | null = null;
   private bedKillClip: import('three').AnimationClip | null = null;
-  private killMode: 'standing' | 'under-bed' = 'standing';
+  private wardrobeKillAction: import('three').AnimationAction | null = null;
+  private wardrobeKillClip: import('three').AnimationClip | null = null;
+  private killMode: 'standing' | 'under-bed' | 'wardrobe' = 'standing';
   /** Original per-mesh culling flags, held only while a close-up kill owns the rig. */
   private killCulling: { mesh: Object3D; was: boolean }[] = [];
+  /** Original sword visibility while the under-bed or wardrobe jumpscare hides the blade. */
+  private hiddenSword: { obj: Object3D; was: boolean } | null = null;
+  /** Root rush from the wardrobe's standing anchor toward the pocket during the jumpscare. */
+  private wardrobeLunge: { fromX: number; fromZ: number; toX: number; toZ: number; y: number; yaw: number } | null = null;
+  private killElapsed = 0;
+  /** Pennywise multi-row fangs, attached to Teeth01/Teeth02 bones; active only in wardrobe jumpscare. */
+  private mawTeeth: DaayanMawTeeth | null = null;
+  private mawTeethFailed = false;
+  /** Current wardrobe maw opening [0..1], used to shift camera aim from eyes toward the chasm centre. */
+  private wardrobeMaw = 0;
   /** While true, the AI does nothing but advance the mixer; the sequence owns camera and timing. */
   private killing = false;
   /** The bed currently occupied by the player, whether or not she saw the entry. */
   private activeBedSpot: HidingSpotRef | null = null;
   /** Non-null only when she actually witnessed the entry or later looked into the bed. */
   private bedPursuit: HidingSpotRef | null = null;
+  /** The wardrobe currently occupied by the player, whether or not she saw the entry. */
+  private activeWardrobeSpot: HidingSpotRef | null = null;
+  /** Non-null only when she witnessed the entry or later looked at the wardrobe from close range. */
+  private wardrobePursuit: HidingSpotRef | null = null;
 
   /** Shared context object, rewritten each tick rather than reallocated. */
   private readonly ctx: AIContext;
@@ -214,6 +261,13 @@ export class DaayanAI {
   private actionPrediction: Vec3 | null = null;
   /** Edge detector for the attack, so `game:caught` fires once per catch and not once per frame. */
   private attackerLatched = false;
+  /** Active locked-door assault; null while walking, opening ordinary doors, or stunned. */
+  private readonly doorPounding = new DoorPounding();
+  private readonly swordGuard = new SwordDoorGuard();
+  private poundingDoor: NpcDoor | null = null;
+  private readonly poundingDoorPoint = new Vector3();
+  /** Short visual lunge window on each heavy blow so the rig answers the door shake. */
+  private poundAnimKick = 0;
   /**
    * Time before which she may not grab again, or 0 for "not recovering".
    *
@@ -342,9 +396,8 @@ export class DaayanAI {
   private wireEvents(): void {
     const offNoise = globalBus.on('noise:emitted', (e) => {
       if (!this.cfg.enabled) return;
-      // Waking on the first real noise is the agreed design: she sleeps in the ritual room and the
-      // house stays calm until something in it moves. A footstep is enough — a player who has learned
-      // to walk quietly still has to cross creaking floors to get there.
+      // Waking on the first real noise is the agreed design: she sleeps at her spawn (her black magic
+      // room in the shipped house) and the house stays calm until something moves. A footstep is enough.
       if (!this.awake) {
         if (!this.cfg.wakeOnTrigger) return;
         // Not yet: she is still sealed in, and the grid has the door as a wall. Waking here is what
@@ -388,10 +441,9 @@ export class DaayanAI {
     const offAlert = globalBus.on('noise:alert', (e) => {
       if (!this.cfg.enabled) return;
       if (!this.awake) {
-        // Sealed in the ritual room: the racket is exactly what breaks the seal — HouseScene opens
-        // the screen on this same event and the frame loop wakes her a beat later. Dropping the
-        // alert here was the reported bug ("bar maxed, she never came"): stash it instead, and
-        // `wake` delivers it so her first move is toward the place the bar maxed.
+        // Optional caller gate (`canRoam` false): stash the alert instead of dropping it so a later
+        // `wake()` still delivers it toward the place the bar maxed. With no gate (shipped house), she
+        // wakes directly here and never opens any door to receive the alert.
         if (this.deps.canRoam?.() === false) {
           this.stashedAlert = v(e.pos.x, e.pos.y, e.pos.z);
           return;
@@ -465,13 +517,20 @@ export class DaayanAI {
    * governs whether the *first* noise wakes her, which is the scene's business via `canRoam`.
    */
   resetToStart(): void {
+    this.cancelDoorPounding();
     this.restoreKillCulling();
+    this.restoreKillSword();
     // A reset can land while the kill clip is still clamped (begin-again on the death card). Stop it
     // here as well as in endKill: resetToStart must leave her in the walk whatever called it.
     this.killing = false;
+    this.wardrobeLunge = null;
+    this.killElapsed = 0;
+    this.wardrobeMaw = 0;
+    this.mawTeeth?.setActive(false);
     this.killMode = 'standing';
     this.killAction?.stop();
     this.bedKillAction?.stop();
+    this.wardrobeKillAction?.stop();
     if (this.clipAction) {
       this.clipAction.reset();
       this.clipAction.setEffectiveWeight(1);
@@ -502,6 +561,8 @@ export class DaayanAI {
     this.catchRecoveryUntil = 0;
     this.activeBedSpot = null;
     this.bedPursuit = null;
+    this.activeWardrobeSpot = null;
+    this.wardrobePursuit = null;
     this.hiddenFlag = false;
 
     this.stuckWindow = 0;
@@ -536,9 +597,21 @@ export class DaayanAI {
     return this.bedKillAction !== null;
   }
 
-  /** The inverted head, rather than her standing eye height, for the under-bed camera. */
+  setWardrobeKillClip(clip: import('three').AnimationClip): void {
+    this.wardrobeKillClip = clip;
+    this.ensureWardrobeKillAction();
+  }
+
+  hasWardrobeKillClip(): boolean {
+    return this.wardrobeKillAction !== null;
+  }
+
+  /**
+   * The animated head for a close-up, rather than her standing eye height: under the bed it is the
+   * inverted head over the edge, in the wardrobe the head leaning in behind the grabbing hand.
+   */
   getKillLookTarget(): Vec3 {
-    if (this.killMode === 'under-bed' && this.root) {
+    if ((this.killMode === 'under-bed' || this.killMode === 'wardrobe') && this.root) {
       const head = this.root.getObjectByName('CC_Base_Head_038');
       if (head) return head.getWorldPosition(new Vector3());
     }
@@ -547,6 +620,26 @@ export class DaayanAI {
 
   isKilling(): boolean {
     return this.killing;
+  }
+
+  /**
+   * Eye midpoint of her face for the wardrobe jumpscare. At ~24 cm from the lens, aiming at the head
+   * bone origin (neck base) looks up into her chin/mouth; aiming at her eyes frames a level eye-to-eye
+   * stare. Kept separate from getKillLookTarget so under-bed and direct callers are untouched.
+   */
+  getWardrobeFaceTarget(): Vec3 {
+    if (this.root) {
+      const l = this.root.getObjectByName('CC_Base_L_Eye_046');
+      const r = this.root.getObjectByName('CC_Base_R_Eye_045');
+      if (l && r) {
+        const mid = l.getWorldPosition(new Vector3()).add(r.getWorldPosition(new Vector3())).multiplyScalar(0.5);
+        // At door open (maw=0) stare dead into her normal eyes. As the chasm drops, ease the gaze down
+        // toward the maw throat so BOTH her eyes and the giant needle-fang pit stay framed at POV.
+        mid.y -= this.wardrobeMaw * 0.105;
+        return mid;
+      }
+    }
+    return this.getKillLookTarget();
   }
 
   /**
@@ -565,28 +658,93 @@ export class DaayanAI {
     return this.startKill(anchor, yaw, 'under-bed');
   }
 
+  beginWardrobeKill(anchor: { x: number; y: number; z: number }, yaw: number): boolean {
+    return this.startKill(anchor, yaw, 'wardrobe');
+  }
+
+  /**
+   * Staging pose for the wardrobe clip, fixed square-on to the doors rather than along the line she
+   * happened to approach on: the yank and grab keys were authored around that exact frame. Null
+   * unless the player is actually hidden in a wardrobe, which the caller treats as "no clip path".
+   */
+  getWardrobeKillAnchor(): WardrobeKillPose | null {
+    const spot = this.activeWardrobeSpot;
+    if (!spot) return null;
+    const front = this.spotFront(spot);
+    const pocket = spot.eye ?? spot.position;
+    const ax = pocket.x + front.x * WARDROBE_ANCHOR_DISTANCE;
+    const az = pocket.z + front.z * WARDROBE_ANCHOR_DISTANCE;
+    return {
+      anchor: v(ax, this.spotFloorY(spot), az),
+      yaw: Math.atan2(pocket.x - ax, pocket.z - az),
+    };
+  }
+
   private startKill(
     anchor: { x: number; y: number; z: number },
     yaw: number,
-    mode: 'standing' | 'under-bed',
+    mode: 'standing' | 'under-bed' | 'wardrobe',
   ): boolean {
     if (!this.root || !this.mixer || !this.clipAction) return false;
+    this.cancelDoorPounding();
     this.ensureKillAction();
     this.ensureBedKillAction();
-    const action = mode === 'under-bed' ? this.bedKillAction : this.killAction;
+    this.ensureWardrobeKillAction();
+    const action = mode === 'under-bed'
+      ? this.bedKillAction
+      : mode === 'wardrobe'
+        ? this.wardrobeKillAction
+        : this.killAction;
     if (!action) return false;
 
     this.killing = true;
     this.killMode = mode;
     this.restoreKillCulling();
+    this.restoreKillSword();
+    // Creepy multi-row teeth belong to the wardrobe Pennywise maw ONLY. They stay at zero through the
+    // whole almirah-opening phase (mouth 100% normal) and grow monotonically as she approaches POV.
+    this.wardrobeMaw = 0;
+    this.mawTeeth?.setActive(false);
+    if (mode === 'wardrobe') {
+      const teeth = this.ensureMawTeeth();
+      teeth?.setOpenness(0);
+      teeth?.setActive(true);
+    }
+    // Under-bed and wardrobe jumpscares are swordless: hide the blade for the whole beat and
+    // restoreKillSword() puts it back on endKill / resetToStart.
+    if (mode === 'under-bed' || mode === 'wardrobe') {
+      const sword = this.root.getObjectByName('daayan.sword');
+      if (sword) {
+        this.hiddenSword = { obj: sword, was: sword.visible };
+        sword.visible = false;
+      }
+    }
     this.root.traverse((object) => {
       const mesh = object as SkinnedMesh;
       if (!mesh.isSkinnedMesh) return;
       this.killCulling.push({ mesh, was: mesh.frustumCulled });
-      // The head and hair are separate skinned meshes with bind-pose bounds. During the bedside
-      // inversion their animated vertices enter the low camera while those stale bounds stay outside.
+      // The head and hair are separate skinned meshes with bind-pose bounds. During a close-up
+      // their animated vertices enter the near camera while those stale bounds stay outside.
       mesh.frustumCulled = false;
     });
+    // Capture the wardrobe spot before clearing it so the jumpscare root rush can run from the door
+    // stance straight toward the pocket without passing into the cabinet collider.
+    let lunge: { fromX: number; fromZ: number; toX: number; toZ: number; y: number; yaw: number } | null = null;
+    if (mode === 'wardrobe' && this.activeWardrobeSpot) {
+      const spot = this.activeWardrobeSpot;
+      const front = this.spotFront(spot);
+      const pocket = spot.eye ?? spot.position;
+      const toX = pocket.x + front.x * WARDROBE_LUNGE_END_DISTANCE;
+      const toZ = pocket.z + front.z * WARDROBE_LUNGE_END_DISTANCE;
+      lunge = {
+        fromX: anchor.x, fromZ: anchor.z, toX, toZ,
+        y: this.spotFloorY(spot),
+        yaw: Math.atan2(pocket.x - toX, pocket.z - toZ),
+      };
+    }
+    this.wardrobeLunge = lunge;
+    this.killElapsed = 0;
+
     this.attackerLatched = true;
     this.catchRecoveryUntil = this.now + this.cfg.catchRecovery;
     this.loco.place(v(anchor.x, anchor.y, anchor.z), yaw);
@@ -596,16 +754,20 @@ export class DaayanAI {
     this.pathFailed = false;
     this.bedPursuit = null;
     this.activeBedSpot = null;
+    this.wardrobePursuit = null;
+    this.activeWardrobeSpot = null;
 
     this.root.position.set(anchor.x, anchor.y, anchor.z);
     this.root.rotation.y = yaw;
 
     this.killAction?.stop();
     this.bedKillAction?.stop();
-    this.clipAction.fadeOut(0.1);
+    this.wardrobeKillAction?.stop();
+    const fade = mode === 'wardrobe' ? 0.03 : 0.1;
+    this.clipAction.fadeOut(fade);
     action.reset();
     action.setEffectiveWeight(1);
-    action.fadeIn(0.1);
+    action.fadeIn(fade);
     action.play();
     return true;
   }
@@ -614,9 +776,19 @@ export class DaayanAI {
   endKill(): void {
     if (!this.killing) return;
     this.killing = false;
+    this.wardrobeLunge = null;
+    this.killElapsed = 0;
+    this.wardrobeMaw = 0;
+    this.mawTeeth?.setActive(false);
     this.restoreKillCulling();
-    const action = this.killMode === 'under-bed' ? this.bedKillAction : this.killAction;
+    this.restoreKillSword();
+    const action = this.killMode === 'under-bed'
+      ? this.bedKillAction
+      : this.killMode === 'wardrobe'
+        ? this.wardrobeKillAction
+        : this.killAction;
     action?.fadeOut(0.2);
+    this.killMode = 'standing';
     if (this.clipAction) {
       this.clipAction.reset();
       this.clipAction.setEffectiveWeight(1);
@@ -629,6 +801,29 @@ export class DaayanAI {
   private restoreKillCulling(): void {
     for (const { mesh, was } of this.killCulling) mesh.frustumCulled = was;
     this.killCulling.length = 0;
+  }
+
+  /** Restore her sword visibility after the swordless under-bed jumpscare ends or resets. */
+  private restoreKillSword(): void {
+    if (!this.hiddenSword) return;
+    this.hiddenSword.obj.visible = this.hiddenSword.was;
+    this.hiddenSword = null;
+  }
+
+  /**
+   * Build the creepy teeth holder once from her bind-pose dental arches (called right when the rig
+   * first latches before the walk mixer runs, so bone pivots and dental arch positions are exact).
+   */
+  private ensureMawTeeth(): DaayanMawTeeth | null {
+    if (this.mawTeeth || this.mawTeethFailed || !this.root) return this.mawTeeth;
+    try {
+      this.root.updateMatrixWorld(true);
+      this.mawTeeth = new DaayanMawTeeth(this.root);
+    } catch {
+      this.mawTeethFailed = true;
+      this.mawTeeth = null;
+    }
+    return this.mawTeeth;
   }
 
   private ensureKillAction(): void {
@@ -650,10 +845,23 @@ export class DaayanAI {
     action.setLoop(LoopOnce, 1);
     action.clampWhenFinished = true;
     action.enabled = true;
-    // Two authored seconds become four wall-clock seconds: climb, inverted peek, then the sword
-    // impact at clip time 1.25 s / wall time 2.5 s (BED_KILL_TIMING).
+    // Two authored seconds at half speed: climb onto the mattress, brief quiet beat, then the sudden
+    // upside-down face reveal at clip time 0.78 s / wall time 1.56 s (BED_KILL_TIMING.REVEAL).
+    // No sword slash and no blood on this catch.
     action.timeScale = 0.5;
     this.bedKillAction = action;
+  }
+
+  private ensureWardrobeKillAction(): void {
+    if (this.wardrobeKillAction || !this.wardrobeKillClip || !this.mixer) return;
+    const action = this.mixer.clipAction(this.wardrobeKillClip);
+    action.setLoop(LoopOnce, 1);
+    action.clampWhenFinished = true;
+    action.enabled = true;
+    // 1.56 s jumpscare clip at full speed: clip seconds == wall-clock seconds in WARDROBE_KILL_TIMING.
+    // Door-open phase (mouth normal) -> approach with progressive Pennywise maw unhinge -> impact -> black.
+    action.timeScale = 1.0;
+    this.wardrobeKillAction = action;
   }
 
   /** Her current state name, for the HUD and the debug overlay. */
@@ -694,6 +902,8 @@ export class DaayanAI {
    * means a second catch after a recovery still registers.
    */
   private checkCatch(): void {
+    // A locked leaf between her and the player is exactly what she is fighting — never catch through it.
+    if (this.poundingDoor) return;
     const inAttack = this.fsm.current === 'ATTACK';
     if (inAttack && !this.attackerLatched && this.ctx.playerDistance <= this.cfg.attackRange) {
       this.attackerLatched = true;
@@ -758,14 +968,39 @@ export class DaayanAI {
     if (!this.cfg.enabled || this.disposed) return;
     if (this.killing) {
       // No perception, no FSM, no navigation. The clip runs on real time, unlike `syncModel`'s
-      // fixed-step walk advance, because a one-shot kill must finish in 1.2 s of wall time.
-      this.mixer?.update(Math.min(Math.max(dt, 0), 0.1));
+      // fixed-step walk advance, because a one-shot kill must finish in wall-clock time.
+      const stepDt = Math.min(Math.max(dt, 0), 0.1);
+      // Wardrobe root motion has TWO phases:
+      //  - Door-opening phase (0 -> APPROACH_START = 0.50 s): root HOLDS at the doorway anchor while she
+      //    pulls the real almirah doors open by their knobs (feet planted, no rush).
+      //  - Approach phase (0.50 -> GRAB = 1.02 s): root rushes straight toward the pocket along `front`.
+      if (this.killMode === 'wardrobe' && this.wardrobeLunge && this.root) {
+        this.killElapsed += stepDt;
+        const u = Math.min(1, Math.max(0, (this.killElapsed - WARDROBE_APPROACH_START) / WARDROBE_LUNGE_DURATION));
+        const e = 1 - Math.pow(1 - u, 3); // explosive charge that lands on the GRAB face-slam beat
+        const L = this.wardrobeLunge;
+        const x = L.fromX + (L.toX - L.fromX) * e;
+        const z = L.fromZ + (L.toZ - L.fromZ) * e;
+        this.loco.place(v(x, L.y, z), L.yaw);
+        this.root.position.set(x, L.y, z);
+        this.root.rotation.y = L.yaw;
+      }
+      this.mixer?.update(stepDt);
+      // Lock fang/maw growth to the exact approach parameter that drives the baked jaw curve:
+      // normal mouth for the entire door opening phase, opening monotonically during the charge.
+      if (this.killMode === 'wardrobe') {
+        const clipT = this.wardrobeKillAction ? this.wardrobeKillAction.time : this.killElapsed;
+        const uApproach = Math.min(1, Math.max(0, (clipT - WARDROBE_APPROACH_START) / WARDROBE_LUNGE_DURATION));
+        this.wardrobeMaw = Math.pow(uApproach, 1.3);
+        this.mawTeeth?.setOpenness(this.wardrobeMaw);
+      }
       return;
     }
     // Clamp dt so a hitch (a texture upload, a tab regaining focus) cannot teleport her. 0.1 s is six
     // frames at 60 Hz and about as much as a body could plausibly have moved in one unnoticed step.
     dt = Math.min(dt, 0.1);
     this.now += dt;
+    this.poundAnimKick = Math.max(0, this.poundAnimKick - dt);
 
     const playerPos = this.player.getPosition();
     const dx = playerPos.x - this.loco.state.position.x;
@@ -775,6 +1010,9 @@ export class DaayanAI {
     // --- §27: AI LOD. Far away, she costs almost nothing. ---
     if (playerDistSq > this.cfg.aiSleepDistance ** 2) {
       // Nothing here can matter, and she is far enough that the player cannot observe a frozen AI.
+      // Do not leave a door assault latched on while she sleeps: audio loops and door state both
+      // listen for its end event.
+      if (this.poundingDoor) this.cancelDoorPounding();
       this.syncModel();
       return;
     }
@@ -818,11 +1056,15 @@ export class DaayanAI {
     if (doPerceive) {
       this.sincePerception = 0;
       this.perceive(perceptionInterval);
-      // Hiding is not invisibility when she walks up and looks into the bed. This is deliberately
-      // limited to the active bed, close range, her view cone and an unobstructed sightline.
+      // Hiding is not invisibility when she walks up and looks into the bed or wardrobe. This is
+      // deliberately limited to the active spot, close range, her view cone and an unobstructed
+      // sightline.
       if (this.hiddenFlag && this.activeBedSpot && !this.bedPursuit &&
-          this.canSeeBed(this.activeBedSpot, BED_NOTICE_RANGE)) {
+          this.canSeeHiddenSpot(this.activeBedSpot, BED_NOTICE_RANGE)) {
         this.startBedPursuit(this.activeBedSpot);
+      } else if (this.hiddenFlag && this.activeWardrobeSpot && !this.wardrobePursuit &&
+          this.canSeeHiddenSpot(this.activeWardrobeSpot, WARDROBE_NOTICE_RANGE)) {
+        this.startWardrobePursuit(this.activeWardrobeSpot);
       }
     }
 
@@ -831,15 +1073,23 @@ export class DaayanAI {
 
     // --- Let the FSM run, then act on what it asked for. ---
     // Ticked with `step`, so a state's own timers (dwells, pauses, deadlines) advance by the world time
-    // that actually passed rather than by one frame's worth. A witnessed bed hide is explicit evidence:
-    // ordinary hidden-player perception must not talk her out of walking to the bed she just saw used.
+    // that actually passed rather than by one frame's worth. A witnessed hide is explicit evidence:
+    // ordinary hidden-player perception must not talk her out of walking to the spot she just saw
+    // used. The wardrobe overrides the destination with the standing point in front of the doors,
+    // never the pocket inside the collider.
     const pursuingBed = this.hiddenFlag ? this.bedPursuit : null;
+    const pursuingWardrobe = !pursuingBed && this.hiddenFlag ? this.wardrobePursuit : null;
     const directive = pursuingBed
       ? {
           destination: v(pursuingBed.position.x, pursuingBed.position.y, pursuingBed.position.z),
           lookAt: this.ctx.playerEye,
         }
-      : this.fsm.tick(this.ctx, step);
+      : pursuingWardrobe
+        ? {
+            destination: this.wardrobeStandPoint(pursuingWardrobe),
+            lookAt: this.ctx.playerEye,
+          }
+        : this.fsm.tick(this.ctx, step);
 
     // --- React to a stun request from the player side. ---
     if (this.ctx.stunnedThisTick) {
@@ -875,32 +1125,40 @@ export class DaayanAI {
     this.updatePath(step, directive.destination, far ? this.cfg.farRepathHz : null);
 
 
-    // --- Movement is continuous. ---
-    const profile = profileFor(this.cfg, pursuingBed ? 'CHASE' : this.fsm.current);
-    const seek = this.pathIndex < this.path.length ? this.currentPathPoint() : null;
-    // `Locomotion.update` steers toward a world point; `currentPathPoint` yields a nav cell, which is
-    // the same thing with a cell height. Converted rather than cast so the height survives.
-    // `step`, not `dt`: in the far tier this is the whole interval since she last moved.
-    // Before she moves, so the door is already swinging on the step that would have reached it.
-    this.openDoorsAhead();
-    this.loco.update(seek ? v(seek.x, seek.y, seek.z) : null, profile, step);
+    // --- Doors and movement. ---
+    // Unlocked shut doors still swing ahead of her. A player-locked door that her route needs through
+    // starts a pounding assault instead: she plants her feet at the leaf, faces it, delivers 5–6 heavy
+    // blows with creepy vocal cues, and only then forces it open. `step` is world time actually integrated.
+    const profile = profileFor(this.cfg, pursuingBed || pursuingWardrobe ? 'CHASE' : this.fsm.current);
+    const pounding = this.stepDoors(step, directive.destination);
+    if (pounding) {
+      this.holdPoundingStandoff(step);
+    } else {
+      const seek = this.pathIndex < this.path.length ? this.currentPathPoint() : null;
+      // `Locomotion.update` steers toward a world point; `currentPathPoint` yields a nav cell, which is
+      // the same thing with a cell height. Converted rather than cast so the height survives.
+      this.loco.update(seek ? v(seek.x, seek.y, seek.z) : null, profile, step);
+    }
 
     // Eye-to-eye range cannot catch a player whose eyes are 27 cm above the floor. Once she has
     // genuinely discovered the bed, use same-storey horizontal reach instead.
     this.checkBedCatch();
+    this.checkWardrobeCatch();
     if (this.killing) return;
 
-    // --- Gaze follows the directive. ---
-    if (directive.lookAt) {
+    // --- Gaze follows the action. ---
+    if (pounding) {
+      this.loco.lookAtPoint(v(this.poundingDoorPoint.x, this.loco.state.position.y + this.cfg.eyeHeight * 0.85, this.poundingDoorPoint.z));
+    } else if (directive.lookAt) {
       this.loco.lookAtPoint(directive.lookAt);
     } else {
       this.loco.lookAt(null, 0);
     }
 
     // --- Stuck recovery (§16, §28). ---
-    // Also stepped by the interval, or the far tier's low tick rate reads as a permanent stall and
-    // trips the stuck recovery every second.
-    this.updateStuck(step);
+    // Standing still to batter a door is deliberate, never "stuck", so its window is held reset.
+    if (pounding) this.resetStuckTracking();
+    else this.updateStuck(step);
 
     // --- Animation and pose. ---
     this.syncModel();
@@ -941,13 +1199,48 @@ export class DaayanAI {
    * interior door she would otherwise stand in front of forever.
    */
   registerDoor(door: NpcDoor): void {
-    this.npcDoors.push(door);
+    if (!this.npcDoors.includes(door)) this.npcDoors.push(door);
   }
 
-  /** Open any registered door she is walking up to. Cheap: a handful of doors, one distance each. */
-  private openDoorsAhead(): void {
-    if (this.npcDoors.length === 0) return;
+  /**
+   * Open unlocked doors she walks up to, and batter down player-locked ones on her route.
+   * Returns true on ticks where she must stay planted at a locked door to continue the assault.
+   */
+  private stepDoors(step: number, destination: Vec3 | null): boolean {
+    if (!this.awake || this.fsm.current === 'STUNNED') {
+      if (this.poundingDoor) this.cancelDoorPounding();
+      return false;
+    }
+
+    if (this.poundingDoor) {
+      const door = this.poundingDoor;
+      const b = door.block;
+      const dx = Math.max(b.minX - this.loco.state.position.x, 0, this.loco.state.position.x - b.maxX);
+      const dz = Math.max(b.minZ - this.loco.state.position.z, 0, this.loco.state.position.z - b.maxZ);
+      const dist = Math.hypot(dx, dz);
+      const lostLock = door.isLocked?.() !== true;
+      const opened = !isShut(door);
+      const tooFar = dist > DOOR_BREACH_ABORT_RANGE;
+      // If she can now see the player right beside her on this side of the door, stop fighting the door.
+      const reachableTarget = this.ctx.playerVisible && this.ctx.playerDistance < 5;
+      if (lostLock || opened || tooFar) {
+        // Player unlocked mid-assault, or the door gave: stop cleanly without a phantom breach cue.
+        this.cancelDoorPounding();
+        return false;
+      }
+      if (reachableTarget) {
+        this.cancelDoorPounding();
+        return false;
+      }
+      this.updatePoundingPoint(door);
+      this.emitPoundingSignals(this.doorPounding.update(step));
+      return this.poundingDoor !== null && isShut(door);
+    }
+
+    if (this.npcDoors.length === 0) return false;
     const p = this.loco.state.position;
+    let breachCandidate: NpcDoor | null = null;
+    let breachBest = Infinity;
     for (const door of this.npcDoors) {
       if (!isShut(door)) continue;
       const b = door.block;
@@ -957,8 +1250,153 @@ export class DaayanAI {
       const dz = Math.max(b.minZ - p.z, 0, p.z - b.maxZ);
       // Past the 0.28 m her body stops at, with a stride of room so the leaf is already moving when she
       // arrives instead of her standing at a shut door waiting for it.
-      if (dx * dx + dz * dz < DOOR_OPEN_RANGE * DOOR_OPEN_RANGE) door.open();
+      const dSq = dx * dx + dz * dz;
+      if (door.isLocked?.() === true) {
+        if (dSq < DOOR_BREACH_RANGE * DOOR_BREACH_RANGE && dSq < breachBest && this.wantsThroughDoor(door, destination)) {
+          breachBest = dSq;
+          breachCandidate = door;
+        }
+        continue; // Never `door.open()` a locked leaf — `forceOpen` only comes from the assault.
+      }
+      if (dSq < DOOR_OPEN_RANGE * DOOR_OPEN_RANGE) door.open();
     }
+
+    if (breachCandidate) {
+      const candidate: NpcDoor = breachCandidate;
+      this.poundingDoor = candidate;
+      this.updatePoundingPoint(candidate);
+      this.emitPoundingSignals(this.doorPounding.start());
+      return true;
+    }
+    return false;
+  }
+
+  /** True when her current target/path crosses this doorway, or she is investigating the door itself. */
+  private wantsThroughDoor(door: NpcDoor, destination: Vec3 | null): boolean {
+    const p = this.loco.state.position;
+    const b = door.block;
+    // Thin dimension is across the wall (door normal); wide dimension is along the opening.
+    const alongX = b.maxX - b.minX >= b.maxZ - b.minZ;
+    const planeCoord = alongX ? (b.minZ + b.maxZ) / 2 : (b.minX + b.maxX) / 2;
+    const spanMin = alongX ? b.minX : b.minZ;
+    const spanMax = alongX ? b.maxX : b.maxZ;
+    const pNorm = alongX ? p.z : p.x;
+    const pSpan = alongX ? p.x : p.z;
+
+    const crossesPlane = (target: Vec3): boolean => {
+      const tNorm = alongX ? target.z : target.x;
+      const tSpan = alongX ? target.x : target.z;
+      const sP = pNorm - planeCoord;
+      const sT = tNorm - planeCoord;
+      if (Math.abs(sP) < 0.03 || sP * sT >= 0) return false;
+      const t = (planeCoord - pNorm) / (tNorm - pNorm);
+      const crossSpan = pSpan + (tSpan - pSpan) * t;
+      return crossSpan >= spanMin - 0.6 && crossSpan <= spanMax + 0.6;
+    };
+
+    const nearDoor = (target: Vec3): boolean => {
+      const dx = Math.max(b.minX - target.x, 0, target.x - b.maxX);
+      const dz = Math.max(b.minZ - target.z, 0, target.z - b.maxZ);
+      return dx * dx + dz * dz < 1.5 * 1.5;
+    };
+
+    if (destination && (crossesPlane(destination) || nearDoor(destination))) return true;
+    if (this.pathTarget && (crossesPlane(this.pathTarget) || nearDoor(this.pathTarget))) return true;
+    return false;
+  }
+
+  private updatePoundingPoint(door: NpcDoor): void {
+    const b = door.block;
+    this.poundingDoorPoint.set((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2, (b.minZ + b.maxZ) / 2);
+  }
+
+  private emitPoundingSignals(signals: readonly DoorPoundingSignal[]): void {
+    for (const s of signals) {
+      const door = this.poundingDoor;
+      if (!door) break;
+      const eye = this.loco.eye();
+      const doorPos = this.poundingDoorPoint.clone();
+      // Creepy vocals come from her mouth; heavy impacts come from the wood of the door.
+      const cuePos = s.type === 'start' || s.type === 'voice' ? new Vector3(eye.x, eye.y, eye.z) : doorPos.clone();
+      globalBus.emit('daayan:door-pounding', {
+        phase: s.type,
+        doorId: door.id ?? 'door.unnamed',
+        pos: cuePos,
+        doorPos,
+        hit: s.hit,
+        totalHits: s.totalHits,
+        intensity: s.intensity,
+      });
+      if (s.type === 'bang') {
+        door.shake?.(s.intensity);
+        this.poundAnimKick = 0.26;
+      } else if (s.type === 'breach') {
+        if (door.forceOpen) door.forceOpen();
+        else door.open();
+      } else if (s.type === 'end') {
+        this.poundingDoor = null;
+      }
+    }
+  }
+
+  private cancelDoorPounding(): void {
+    const signals = this.doorPounding.cancel();
+    this.emitPoundingSignals(signals);
+    this.poundingDoor = null;
+  }
+
+  /**
+   * Keep her feet in the assault standoff band (measured from the blocker face) without letting her
+   * walk sideways off a wall or into furniture. Outward steps move her away from the door face if the
+   * assault began while she was crowded against it; she still turns toward the door.
+   */
+  private holdPoundingStandoff(step: number): void {
+    const door = this.poundingDoor;
+    const st = this.loco.state.position;
+    if (door && step > 0) {
+      const b = door.block;
+      const cx = Math.min(b.maxX, Math.max(b.minX, st.x));
+      const cz = Math.min(b.maxZ, Math.max(b.minZ, st.z));
+      let ox = st.x - cx;
+      let oz = st.z - cz;
+      let dist = Math.hypot(ox, oz);
+      if (dist > 1e-4) {
+        ox /= dist;
+        oz /= dist;
+      } else {
+        // Overlapping the footprint (e.g. door closed around her): step along the wall normal.
+        if (b.maxX - b.minX <= b.maxZ - b.minZ) {
+          ox = st.x >= (b.minX + b.maxX) / 2 ? 1 : -1;
+          oz = 0;
+        } else {
+          ox = 0;
+          oz = st.z >= (b.minZ + b.maxZ) / 2 ? 1 : -1;
+        }
+        dist = 0;
+      }
+      let move = 0; // positive = away from door, negative = step closer toward standoff band
+      if (dist < BREACH_STANDOFF_MIN) {
+        move = Math.min(BREACH_STANDOFF_MIN - dist + 0.02, step * BREACH_STANDOFF_SPEED);
+      } else if (dist > BREACH_STANDOFF_MAX) {
+        move = -Math.min(dist - BREACH_STANDOFF_MAX, step * BREACH_STANDOFF_SPEED);
+      }
+      if (move !== 0 && this.loco.collide) {
+        this.loco.collide(st, st.x + ox * move, st.z + oz * move);
+      }
+    }
+    this.loco.halt();
+    this.loco.faceToward(this.poundingDoorPoint, this.cfg.turnSpeedDeg, step);
+  }
+
+  /** Hold stuck-detection timers at zero while standing still on purpose at a door. */
+  private resetStuckTracking(): void {
+    const st = this.loco.state.position;
+    this.lastPosition.x = st.x;
+    this.lastPosition.y = st.y;
+    this.lastPosition.z = st.z;
+    this.stuckWindow = 0;
+    this.stuckMoved = 0;
+    this.stuck = false;
   }
 
   /** Run one perception sample and fold the results into memory. */
@@ -1262,6 +1700,7 @@ export class DaayanAI {
       const r = this.deps.getRoot();
       if (!r) return;
       this.root = r;
+      this.ensureMawTeeth(); // bind-pose dental fit before first mixer.update
       const clips = this.deps.getClips();
       const clip = clips[0];
       if (clip) {
@@ -1273,9 +1712,8 @@ export class DaayanAI {
       }
       this.ensureKillAction();
       this.ensureBedKillAction();
+      this.ensureWardrobeKillAction();
     }
-    if (!this.mixer || !this.clipAction) return;
-
     // Place her. Position from locomotion, yaw from her body, and the mix of body and gaze yaw applied
     // to the root's rotation so a glance does not require a turn.
     const st = this.loco.state;
@@ -1284,10 +1722,20 @@ export class DaayanAI {
     // rig exposes. Rotating the whole root by the gaze would turn her feet too.
     this.root.rotation.y = st.yaw + (this.gazeOffset(st.lookYaw, st.yaw));
 
-    // Drive the walk clip from real speed. See CLIP_REFERENCE_SPEED.
-    const rate = Math.max(0.35, st.speed / CLIP_REFERENCE_SPEED);
-    this.clipAction.timeScale = rate;
-    this.mixer.update(Math.min(1 / 30, 1 / 60 + st.speed * 0.0001) + 0);
+    if (this.mixer && this.clipAction) {
+      // Drive the walk clip from real speed. See CLIP_REFERENCE_SPEED.
+      const rate = this.poundingDoor !== null && this.poundAnimKick > 0
+        ? 2.6
+        : Math.max(0.35, st.speed / CLIP_REFERENCE_SPEED);
+      this.clipAction.timeScale = rate;
+      this.mixer.update(Math.min(1 / 30, 1 / 60 + st.speed * 0.0001) + 0);
+    }
+
+    // Post-mixer sword guard: runs AFTER the clip has posed the arm so a swing can never carry the
+    // blade through the locked door behind her fist. Rotates forearm only; finger grip is untouched.
+    if (this.poundingDoor) {
+      this.swordGuard.apply(this.root, this.poundingDoor.block, st.position);
+    }
   }
 
   /**
@@ -1337,6 +1785,8 @@ export class DaayanAI {
     if (!hidden) {
       this.activeBedSpot = null;
       this.bedPursuit = null;
+      this.activeWardrobeSpot = null;
+      this.wardrobePursuit = null;
     }
   }
 
@@ -1346,27 +1796,77 @@ export class DaayanAI {
     if (!hidden || !this.cfg.enabled) return;
     const spot = this.deps.hidingSpots.find((s) => s.id === spotId) ?? null;
     this.activeBedSpot = spot?.kind === 'bed' ? spot : null;
-    if (this.activeBedSpot && this.canSeeBed(this.activeBedSpot, this.cfg.visionRange)) {
+    this.activeWardrobeSpot = spot?.kind === 'wardrobe' ? spot : null;
+    if (this.activeBedSpot && this.canSeeHiddenSpot(this.activeBedSpot, this.cfg.visionRange)) {
       this.startBedPursuit(this.activeBedSpot);
+    } else if (this.activeWardrobeSpot && this.canSeeHiddenSpot(this.activeWardrobeSpot, this.cfg.visionRange)) {
+      this.startWardrobePursuit(this.activeWardrobeSpot);
     }
   }
 
-  /** A sightline to where the standing player vanished, not x-ray knowledge of the low pocket. */
-  private canSeeBed(spot: HidingSpotRef, maxRange: number): boolean {
+  /** Floor a hiding piece stands on. Real wardrobe spots carry `floorY`; see the fallback below. */
+  private spotFloorY(spot: HidingSpotRef): number {
+    if (spot.floorY !== undefined) return spot.floorY;
+    // Bed `use` sits 0.48 m above its floor (Hiding.registerSpot); a wardrobe's point is its
+    // mid-height (closet-old is 2.12 m tall), a fallback only for fixtures without metadata.
+    return spot.position.y - (spot.kind === 'wardrobe' ? 1.0 : 0.48);
+  }
+
+  /** Unit horizontal direction out of a wardrobe's doors; default -Z (closet-old's front face). */
+  private spotFront(spot: HidingSpotRef): Vec3 {
+    const f = spot.front;
+    if (!f) return v(0, 0, -1);
+    const len = Math.hypot(f.x, f.z);
+    return len > 1e-6 ? v(f.x / len, 0, f.z / len) : v(0, 0, -1);
+  }
+
+  /** Where she stands in front of a wardrobe, on the floor (never the pocket inside the collider). */
+  private wardrobeStandPoint(spot: HidingSpotRef): Vec3 {
+    const floorY = this.spotFloorY(spot);
+    const s = spot.stand;
+    if (s) return v(s.x, floorY, s.z);
+    const f = this.spotFront(spot);
+    // closet-old half-depth 0.346 m plus a body's clearance, matching Hiding.registerSpot.
+    return v(spot.position.x + f.x * 0.8, floorY, spot.position.z + f.z * 0.8);
+  }
+
+  /**
+   * A sightline to where the standing player vanished, not x-ray knowledge of the low pocket.
+   *
+   * The gaze is checked toward the spot itself, at her eye height, and only on the spot's storey.
+   * The line-of-sight ray must clear walls and full-height furniture: for a bed it ends at the
+   * reconstructed standing eye above the `use` point (low furniture is ignored by `blocked(…, true)`);
+   * for a wardrobe it ends at the front of the doors, because the closed cabinet's own full-height
+   * collider would otherwise block every ray ending at the pocket inside it.
+   */
+  private canSeeHiddenSpot(spot: HidingSpotRef, maxRange: number): boolean {
     const eye = this.loco.eye();
-    const dx = spot.position.x - eye.x;
-    const dz = spot.position.z - eye.z;
+    let focus: Vec3;
+    let sightline: Vec3;
+    if (spot.kind === 'wardrobe') {
+      const pocket = spot.eye ?? spot.position;
+      focus = v(pocket.x, pocket.y, pocket.z);
+      // The ray ends at standing eye height in front of the doors: the closed cabinet's own
+      // full-height collider would otherwise block every ray ending at the pocket inside it.
+      const standing = this.wardrobeStandPoint(spot);
+      sightline = v(standing.x, standing.y + this.cfg.eyeHeight, standing.z);
+    } else {
+      // `use` sits 0.48 m above a bed's floor; reconstruct the standing eye the entry came from.
+      focus = v(spot.position.x, spot.position.y + this.cfg.eyeHeight - 0.48, spot.position.z);
+      sightline = focus;
+    }
+    if (Math.abs(this.loco.state.position.y - this.spotFloorY(spot)) > 1) return false;
+    const dx = focus.x - eye.x;
+    const dz = focus.z - eye.z;
     if (Math.hypot(dx, dz) > maxRange) return false;
-    // `use` sits 0.48 m above a bed's floor; reconstruct the standing eye the entry came from.
-    const target = v(spot.position.x, spot.position.y + this.cfg.eyeHeight - 0.48, spot.position.z);
-    if (Math.abs(target.y - eye.y) > 2.4) return false;
+    if (Math.abs(focus.y - eye.y) > 2.4) return false;
     const yaw = Math.atan2(dx, dz);
     let delta = yaw - this.loco.state.lookYaw;
     while (delta > Math.PI) delta -= Math.PI * 2;
     while (delta < -Math.PI) delta += Math.PI * 2;
     if (Math.abs(delta) > this.cfg.visionFOVDeg * Math.PI / 360) return false;
     // Low furniture is ignored, just as in normal standing vision; full-height walls still block.
-    return !this.obstacles.blocked(eye, target, true);
+    return !this.obstacles.blocked(eye, sightline, true);
   }
 
   private startBedPursuit(spot: HidingSpotRef): void {
@@ -1379,27 +1879,70 @@ export class DaayanAI {
     this.fsm.force('CHASE', this.ctx, 'saw-player');
   }
 
+  private startWardrobePursuit(spot: HidingSpotRef): void {
+    if (!this.awake) {
+      if (this.deps.canRoam?.() === false) return;
+      this.wake();
+    }
+    this.wardrobePursuit = spot;
+    const seen = this.wardrobeStandPoint(spot);
+    seen.y += this.cfg.eyeHeight;
+    this.memory.noteSeen(seen, this.now, v(0, 0, 0), 1);
+    this.fsm.force('CHASE', this.ctx, 'saw-player');
+  }
+
   private checkBedCatch(): void {
     const spot = this.bedPursuit;
     if (!spot || !this.hiddenFlag || !this.activeBedSpot ||
         this.attackerLatched || this.inCatchRecovery()) return;
     const p = this.player.getPosition();
     const her = this.loco.state.position;
-    if (Math.abs(her.y - this.groundBelowPlayer()) > 1) return;
+    // The bed's own footprint sits over the hidden pocket, so the nav grid has no walkable cell
+    // beneath the bed: `heightAtWorld` there is null and `groundBelowPlayer` falls back to
+    // `eye - 1.65` (-1.38 for a 27 cm pocket), which fails this storey check on every real bed.
+    // The spot's `use` height is `bounds.min.y + 0.48` (see Hiding.registerSpot), so subtracting 0.48
+    // recovers the floor the bed stands on without asking the grid under it.
+    const bedFloor = this.spotFloorY(spot);
+    if (Math.abs(her.y - bedFloor) > 1) return;
     if (Math.hypot(p.x - her.x, p.z - her.z) > BED_CATCH_RANGE) return;
-    if (!this.canSeeBed(spot, BED_CATCH_RANGE + 0.5)) return;
+    if (!this.canSeeHiddenSpot(spot, BED_CATCH_RANGE + 0.5)) return;
+    this.attackerLatched = true;
+    this.catchRecoveryUntil = this.now + this.cfg.catchRecovery;
+    globalBus.emit('game:caught', undefined);
+  }
+
+  private checkWardrobeCatch(): void {
+    const spot = this.wardrobePursuit;
+    if (!spot || !this.hiddenFlag || !this.activeWardrobeSpot ||
+        this.attackerLatched || this.inCatchRecovery()) return;
+    const p = this.player.getPosition();
+    const her = this.loco.state.position;
+    if (Math.abs(her.y - this.spotFloorY(spot)) > 1) return;
+    if (Math.hypot(p.x - her.x, p.z - her.z) > WARDROBE_CATCH_RANGE) return;
+    // Only from the door side. The stand point is in front of the doors; the back of the cabinet is
+    // a solid wall, and this keeps a catch from landing from the far side of it.
+    const front = this.spotFront(spot);
+    const side = (her.x - spot.position.x) * front.x + (her.z - spot.position.z) * front.z;
+    if (side < 0.25) return;
+    if (!this.canSeeHiddenSpot(spot, WARDROBE_CATCH_RANGE + 0.5)) return;
     this.attackerLatched = true;
     this.catchRecoveryUntil = this.now + this.cfg.catchRecovery;
     globalBus.emit('game:caught', undefined);
   }
 
   dispose(): void {
+    this.cancelDoorPounding();
+    this.swordGuard.reset();
     this.disposed = true;
     this.restoreKillCulling();
+    this.restoreKillSword();
+    this.mawTeeth?.dispose();
+    this.mawTeeth = null;
     for (const u of this.unsubs) u();
     this.unsubs.length = 0;
     this.killAction?.stop();
     this.bedKillAction?.stop();
+    this.wardrobeKillAction?.stop();
     this.mixer?.stopAllAction();
     this.debug?.dispose();
   }

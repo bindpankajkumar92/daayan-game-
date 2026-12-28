@@ -105,6 +105,12 @@ export class KillFx {
     this.apply();
   }
 
+  /** Jump-scare impact without blood (used by the under-bed upside-down peek). */
+  pulseOnly(): void {
+    this.pulseValue = 1;
+    this.apply();
+  }
+
   /** Move the black layer toward `value` over `seconds`; 0 is clear, 1 is fully black. */
   setBlack(value: number, seconds: number): void {
     this.blackTarget = Math.min(Math.max(value, 0), 1);

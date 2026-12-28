@@ -231,10 +231,15 @@ export function trackLeaf(
   aabbs: AABB[],
   player: { position: Vector3; getRadius(): number },
   segs = 4,
+  /** Optional sink for the pushed boxes so a lockable door can park them while shut or ajar. */
+  outBoxes?: AABB[],
 ): () => boolean {
   const live = leafBoxes(parts, segs);
   // Marked as leaf pieces: the player's keep-out, not a wall as far as Daayan's route or body goes.
-  for (const b of live) aabbs.push(markDoorPiece(b, 'leaf'));
+  for (const b of live) {
+    aabbs.push(markDoorPiece(b, 'leaf'));
+    outBoxes?.push(b);
+  }
   return (): boolean => {
     const next = leafBoxes(parts, segs);
     if (next.length !== live.length) return true;

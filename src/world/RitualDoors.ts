@@ -76,7 +76,8 @@ export interface RitualDoorsDeps {
   onOpen: () => void;
   /**
    * False while the digital lock beside the screen is still shut. The player's own slide refuses
-   * until then; `open()` from the noise path is not gated (a maxed bar breaks the seal from inside).
+   * until then. Only scripted/DEV `handle.open()` bypasses this gate — normal gameplay never calls it,
+   * so neither noise nor the AI opens this screen without the digital code.
    */
   canOpen?: () => boolean;
 }
@@ -85,12 +86,9 @@ export interface RitualDoorsHandle {
   /** The per-frame mixer tick the slide needs, null when the file arrived without its clip. */
   tick: ((dt: number) => void) | null;
   /**
-   * Slide the screen aside exactly as the player's own interaction would — blocker dropped,
-   * animation released, onOpen fired — idempotently, from anywhere.
-   *
-   * Exists for HouseScene's `noise:alert` path: a noise bar at maximum breaks the ritual seal even
-   * though the player is nowhere near the screen, and the opening has to look and behave the same
-   * as if they had stood there and slid it.
+   * Scripted / DEV staging opener: slides the screen aside and drops the blocker immediately, without
+   * consulting `canOpen`. Normal player opening goes through the interaction's `canOpen` digital-lock
+   * check. Gameplay noise events never call this (the coffin room stays closed until the code unlocks).
    */
   open: (toastMessage?: string) => void;
 }

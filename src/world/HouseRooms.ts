@@ -112,6 +112,15 @@ export const RITUAL = { x0: -30, x1: -22, z0: -1, z1: 5.6 };
 export const BASEMENT_DOOR = { x: -13.8, z: 1.3, half: 1.0, bottom: BASE_Y, top: BASE_Y + 2.45 };
 /** Hidden opening behind the movable shelf on the basement's far wall. */
 export const RITUAL_DOOR = { x: -22, z: 2.3, half: 0.9, bottom: BASE_Y, top: BASE_Y + 2.1 };
+/**
+ * Digital lock for the ritual paper screen, mounted on the basement's west wall.
+ *
+ * Single source of truth for both ModelProps' placement row and HouseScene's interaction anchor.
+ * Old z 3.52 put it inside the right sliding leaf's open footprint (`z 2.877..3.863`), so opening the
+ * screen slid a paper leaf straight over the keypad. At z 4.10 the keypad spans `4.03..4.17` — ~16.7 cm
+ * north of the leaf's furthest open edge, on solid wall above the ritual doorway's north jamb (3.2).
+ */
+export const RITUAL_KEYPAD = { x: -21.805, y: BASE_Y + 1.2, z: 4.1 } as const;
 
 /**
  * The daayan's black magic room, north of the basement — black-magic-room.glb's own four walls, floor
@@ -147,6 +156,18 @@ export const BLACK = { x0: -19.18, x1: -14.14, z0: 6.6, z1: 11.012 };
  * where that doorway is, not a free choice.
  */
 export const BLACK_DOOR = { x: -15.2, z: BASEMENT.z1, half: 0.5, bottom: BASE_Y, top: BASE_Y + 1.9 };
+
+/**
+ * Daayan's default spawn and post-catch reset pose, inside her own room (`BLACK`, the black magic room)
+ * rather than the coffin/ritual room. Shared by ModelProps' `daayan.glb` row and HouseScene's DaayanAI
+ * start so the mesh and brain can never spawn in two places.
+ *
+ * Open floor north-east of the hospital gurney: gurney collider ends at x -16.44 / z 9.22, so she stands
+ * ~1.15 m clear of its corner, ~1.07 m off the east wall and ~0.9 m off the north wall; ~3.4 m north of
+ * BLACK_DOOR so she does not stand in the doorway lane. Facing (`yaw` 3.02) looks toward her doorway.
+ * Verified as an exact walkable NavGrid cell with a path out through BLACK_DOOR into the basement/hall.
+ */
+export const DAAYAN_SPAWN = { x: -15.6, y: BASE_Y, z: 10.0, yaw: 3.02 } as const;
 
 // --- Upper storey: an imported apartment (room-upper.glb) up an imported stair (stair-wood.glb) ---
 /**

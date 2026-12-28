@@ -22,6 +22,13 @@ export interface NoteDoc {
   sub?: string;
   lines: string[];
   style?: NoteStyle;
+  /**
+   * Physical close-up instead of the dark card: the writing is inked onto the 3D diary page, sheet
+   * of paper or sticky note itself, with the pen that wrote it (PhysicalInspectOverlay). Omitted for
+   * things that are *described* rather than read off a page (photographs, scratch marks on plaster),
+   * which keep showNote's card below.
+   */
+  inspect?: 'book' | 'paper' | 'coords';
   /** Optional figure painted above the text, sized to the card. */
   draw?: (g: CanvasRenderingContext2D, w: number, h: number) => void;
 }

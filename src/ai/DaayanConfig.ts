@@ -212,7 +212,7 @@ export interface DaayanConfig {
 
   // --- Flow / integration ---
   /**
-   * Whether she is active at world load or sleeps in the ritual room until woken.
+   * Whether she is active at world load or sleeps at her default spawn (her black magic room) until woken.
    * True per the agreed design: early game stays calm and she is woken by a trigger.
    */
   wakeOnTrigger: boolean;

@@ -30,6 +30,7 @@ const NOISE_BAND = { WARM: 0.4, MAX: NoiseSystem.ALERT_LEVEL };
 export class Hud {
   private root: HTMLDivElement;
   private prompt: HTMLDivElement;
+  private secondaryPrompt: HTMLDivElement;
   private keyRow: HTMLDivElement;
   private noiseContainer: HTMLDivElement;
   private noiseFill: HTMLDivElement;
@@ -70,6 +71,17 @@ export class Hud {
       opacity: 0; transition: opacity 0.1s linear;
     `;
     this.root.appendChild(this.prompt);
+
+    // Secondary keyboard hint (`L  Lock the door`). Touch devices get a real button next to INTERACT
+    // instead of a non-interactive line of text.
+    this.secondaryPrompt = document.createElement('div');
+    this.secondaryPrompt.style.cssText = `
+      position: absolute; left: 50%; bottom: calc(15% - 27px); transform: translateX(-50%);
+      padding: 3px 9px; border-radius: 4px; white-space: nowrap;
+      background: rgba(8,8,12,0.45); color: #e8c88f;
+      opacity: 0; transition: opacity 0.1s linear;
+    `;
+    this.root.appendChild(this.secondaryPrompt);
 
     // Key ring, top-centre. Three slots always present: an empty slot is information too —
     // it tells the player how many keys the gate wants without a tutorial saying so.
@@ -263,6 +275,15 @@ export class Hud {
     if (text === this.coordsText) return;
     this.coordsText = text;
     this.coords.textContent = text;
+  }
+
+  setSecondaryPrompt(text: string | null): void {
+    if (text === null || this.touchVerb) {
+      this.secondaryPrompt.style.opacity = '0';
+      return;
+    }
+    this.secondaryPrompt.textContent = `L   ${localize(text)}`;
+    this.secondaryPrompt.style.opacity = '1';
   }
 
   showToast(text: string, seconds = 2.4): void {

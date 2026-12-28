@@ -1,5 +1,6 @@
 /**
- * The catch cutscene: one grab, one sword hit, black.
+ * The catch cutscene. Standing: one grab, one sword hit, black. Under-bed: climb and inverted peek.
+ * Wardrobe: sudden swordless door yank, violent face-in-POV lunge, then straight to black (no blood).
  *
  * The animation itself lives in `daayan-kill.glb` and is played by the AI (it owns her mixer). This
  * class owns only the things the clip cannot: where she stands relative to the player, where the
@@ -50,21 +51,84 @@ export const KILL_TIMING = {
   FADE_IN: 0.6,
 } as const;
 
-/** The two-second climb / inverted bedside peek / stab clip also runs at half speed. */
+/**
+ * Under-bed jumpscare (two-second clip at half speed): climbs onto the mattress, pauses out of
+ * sight for a beat, then snaps upside-down below the bed lip staring at the player. No sword, no
+ * blood — only the reveal jolt, dark-edge vignette pulse, and delayed stinger.
+ */
 export const BED_KILL_TIMING = {
-  LOOK_LOCK: 0.12,
-  HIT: 2.5,
-  BLACK: 3.1,
-  BLACK_FADE: 0.5,
-  END: 3.8,
+  LOOK_LOCK: 0.14,
+  /**
+   * Clip ~0.18 s: fires real 0.76 s wood creak (#13) as her weight loads onto the bed
+   * (0.36 -> 1.12 s wall), leaving ~0.44 s of dead silence before the inverted reveal at 1.56 s.
+   */
+  CLIMB_SFX: 0.36,
+  /** Clip ~0.78 s: inverted face snaps down under the bed edge into clear view. */
+  REVEAL: 1.56,
+  /** Hold the inverted stare, then close to black after the mini-lunge. */
+  BLACK: 2.75,
+  BLACK_FADE: 0.45,
+  END: 3.35,
   FADE_IN: KILL_TIMING.FADE_IN,
 } as const;
 
-export type KillMode = 'standing' | 'under-bed';
+/**
+ * Almirah sequence (baked by tools/create-wardrobe-jumpscare.mjs, 1.56 s clip at 1.0x speed, so clip
+ * time == wall-clock seconds). Swordless and bloodless:
+ *  - 0.00 -> 0.50 s ALMIRAH OPENING: she grips the knobs and swings both real almirah doors wide open
+ *    outward on their hinges (DOOR_START=0.07 -> OPEN=0.46), mouth NORMAL, feet planted at anchor.
+ *  - 0.50 -> 1.02 s APPROACH: she releases the doors and charges from the doorway straight into POV
+ *    (APPROACH_START=0.50 -> GRAB=1.02), mouth unhinging wider and wider Pennywise-style to full maw.
+ *  - 1.02 s GRAB: pulseOnly vignette + stinger + shake (never fx.flash blood, no sword).
+ *  - 1.02 -> 1.44 s full-maw tremble hold -> straight to black -> respawn/death at END=1.72 s.
+ */
+export const WARDROBE_KILL_TIMING = {
+  LOOK_LOCK: 0.07,
+  /** Wall 0.07 s: she starts pulling the almirah doors open (hinged door leaves begin swinging). */
+  DOOR_START: 0.07,
+  /** Wall 0.46 s: almirah doors fully swung open; her mouth is still NORMAL here. */
+  OPEN: 0.46,
+  /** Wall 0.50 s: releases the doors and begins charging toward POV (mouth starts opening). */
+  APPROACH_START: 0.5,
+  /** Wall 1.02 s: finishes approach at POV with the full unhinged maw -> impact. */
+  GRAB: 1.02,
+  /** Cut to black straight after the maw hold (no blood, no sword aftermath). */
+  BLACK: 1.44,
+  BLACK_FADE: 0.2,
+  END: 1.72,
+  FADE_IN: KILL_TIMING.FADE_IN,
+} as const;
+
+export type KillMode = 'standing' | 'under-bed' | 'wardrobe';
 
 /** Authored distances from the player's eye to her root. */
 const ANCHOR_DISTANCE = 0.65;
 const BED_ANCHOR_DISTANCE = 1.05;
+/**
+ * The wardrobe clip was authored for her root 0.95 m in front of the pocket, square to the doors.
+ * Shared with DaayanAI, which stages the fixed anchor from the active wardrobe spot.
+ */
+export const WARDROBE_ANCHOR_DISTANCE = 0.95;
+/** Root distance from the pocket she charges to during the lunge (feet stay clear of doors). */
+export const WARDROBE_LUNGE_END_DISTANCE = 0.52;
+/** Seconds into the cutscene when the door-opening phase ends and the approach charge starts. */
+export const WARDROBE_APPROACH_START = 0.5;
+/** Duration in seconds of the approach charge itself (APPROACH_START -> GRAB = 1.02 - 0.50). */
+export const WARDROBE_LUNGE_DURATION = 0.52;
+/** Maximum outward swing of each almirah door leaf in radians (~98.5 deg), shared with Hiding. */
+export const WARDROBE_DOOR_MAX_ANGLE = 1.72;
+
+/**
+ * Outward door swing angle (radians) as a pure function of wall-clock seconds into the wardrobe beat.
+ * Shared by Hiding's hinged door leaves and DaayanMawTeeth/clip timing so hands, knobs and doors agree.
+ */
+export function wardrobeDoorAngleRad(elapsed: number): number {
+  const start = WARDROBE_KILL_TIMING.DOOR_START;
+  const end = WARDROBE_KILL_TIMING.OPEN;
+  const u = Math.min(1, Math.max(0, (elapsed - start) / Math.max(1e-6, end - start)));
+  const e = 1 - Math.pow(1 - u, 2.6); // snappy yank into a wide swing, settling by OPEN
+  return WARDROBE_DOOR_MAX_ANGLE * e;
+}
 
 const SHAKE_LIFE = 0.3;
 
@@ -77,13 +141,28 @@ export interface KillPlayer {
   setMovementLocked(locked: boolean): void;
 }
 
+/** Fixed staging pose for a wardrobe catch: her root in front of the doors, facing them. */
+export interface WardrobeKillPose {
+  anchor: Point3;
+  yaw: number;
+}
+
 export interface KillAI {
   getPosition(): Point3;
   getEye(): Point3;
   beginKill(anchor: Point3, yaw: number): boolean;
   beginBedKill(anchor: Point3, yaw: number): boolean;
-  /** Animated head position during the bedside reveal; standing may return her ordinary eye. */
+  beginWardrobeKill(anchor: Point3, yaw: number): boolean;
+  /** Animated head position during a close-up; standing may return her ordinary eye. */
   getKillLookTarget(): Point3;
+  /** Optional eye-midpoint target for the wardrobe jumpscare so the camera looks eye-to-eye, not up her chin. */
+  getWardrobeFaceTarget?(): Point3;
+  /**
+   * Square-on stance in front of the active wardrobe, or null when the player is not hiding in one.
+   * The clip was authored against the doors, not the line she approached on, so it cannot be derived
+   * from her position the way the standing and bed anchors are.
+   */
+  getWardrobeKillAnchor(): WardrobeKillPose | null;
 }
 
 export interface KillHud {
@@ -99,6 +178,8 @@ export interface KillCamera {
 export interface KillFxLike {
   begin(): void;
   flash(): void;
+  /** Dark-edge impact pulse with no blood splatter (under-bed jumpscare). */
+  pulseOnly?: () => void;
   setBlack(value: number, seconds: number): void;
   update(dt: number): void;
   endCinematic(): void;
@@ -111,6 +192,10 @@ export interface KillDeps {
   hud: KillHud;
   camera: KillCamera;
   fx: KillFxLike;
+  /** Optional bed-climb foley fired as she steps onto the mattress during the under-bed beat. */
+  onBedClimb?: () => void;
+  /** Optional jumpscare stinger fired on the under-bed inverted-face reveal beat. */
+  onReveal?: () => void;
   /** Warp to the bed, reset her, and show the wake toast. */
   onRespawn: () => void;
   /** Show the existing "the house keeps you" card. */
@@ -135,7 +220,10 @@ export class DaayanKill {
   private targetPitch = 0;
   private grabbed = false;
   private hit = false;
+  private bedClimbed = false;
+  private revealed = false;
   private blacked = false;
+  private bedLookAnchor: Point3 = { x: 0, y: 0.34, z: 0 };
   private shakeAmp = 0;
   private shakeElapsed = 0;
 
@@ -162,30 +250,50 @@ export class DaayanKill {
     if (this.active) return false;
     const { player, ai } = this.deps;
     const p = player.getPosition();
-    const her = ai.getPosition();
 
-    let dx = her.x - p.x;
-    let dz = her.z - p.z;
-    let dist = Math.hypot(dx, dz);
-    if (dist < 0.05) {
-      const f = player.getFacing();
-      dx = -Math.sin(f.yaw);
-      dz = -Math.cos(f.yaw);
-      dist = 1;
+    let anchor: Point3;
+    let yaw: number;
+    if (mode === 'wardrobe') {
+      // Square to the doors at the authored distance. A missing spot means there is no wardrobe to
+      // stage the clip in, so the caller's instant fallback has to run instead.
+      const pose = ai.getWardrobeKillAnchor();
+      if (!pose) return false;
+      anchor = { x: pose.anchor.x, y: pose.anchor.y, z: pose.anchor.z };
+      yaw = pose.yaw;
+    } else {
+      const her = ai.getPosition();
+      let dx = her.x - p.x;
+      let dz = her.z - p.z;
+      let dist = Math.hypot(dx, dz);
+      if (dist < 0.05) {
+        const f = player.getFacing();
+        dx = -Math.sin(f.yaw);
+        dz = -Math.cos(f.yaw);
+        dist = 1;
+      }
+      const anchorDistance = mode === 'under-bed' ? BED_ANCHOR_DISTANCE : ANCHOR_DISTANCE;
+      anchor = {
+        x: p.x + (dx / dist) * anchorDistance,
+        y: player.getGroundY(),
+        z: p.z + (dz / dist) * anchorDistance,
+      };
+      // Her forward is +Z, and she must look at the player.
+      yaw = Math.atan2(p.x - anchor.x, p.z - anchor.z);
     }
-    const anchorDistance = mode === 'under-bed' ? BED_ANCHOR_DISTANCE : ANCHOR_DISTANCE;
-    const anchor: Point3 = {
-      x: p.x + (dx / dist) * anchorDistance,
-      y: player.getGroundY(),
-      z: p.z + (dz / dist) * anchorDistance,
-    };
-    // Her forward is +Z, and she must look at the player.
-    const yaw = Math.atan2(p.x - anchor.x, p.z - anchor.z);
-    const began = mode === 'under-bed' ? ai.beginBedKill(anchor, yaw) : ai.beginKill(anchor, yaw);
+    const began = mode === 'under-bed'
+      ? ai.beginBedKill(anchor, yaw)
+      : mode === 'wardrobe'
+        ? ai.beginWardrobeKill(anchor, yaw)
+        : ai.beginKill(anchor, yaw);
     if (!began) return false;
     this.mode = mode;
 
-    const eye = mode === 'under-bed' ? ai.getKillLookTarget() : ai.getEye();
+    this.bedLookAnchor = { x: anchor.x, y: anchor.y + 0.34, z: anchor.z };
+    const eye = mode === 'under-bed'
+      ? this.bedLookAnchor
+      : mode === 'standing'
+        ? ai.getEye()
+        : ai.getKillLookTarget();
     const vx = eye.x - p.x;
     const vz = eye.z - p.z;
     const facing = player.getFacing();
@@ -198,6 +306,8 @@ export class DaayanKill {
     this.elapsed = 0;
     this.grabbed = false;
     this.hit = false;
+    this.bedClimbed = false;
+    this.revealed = false;
     this.blacked = false;
     this.shakeAmp = 0;
     this.shakeElapsed = 0;
@@ -223,9 +333,34 @@ export class DaayanKill {
 
     // The look is forced for the whole beat, not just the lock-in: main drops look input while
     // cinematic, and re-writing it here means a stray sync cannot leave the camera off her. Under
-    // the bed her inverted head moves over the edge, so re-read that bone after every mixer tick.
-    const timing = this.mode === 'under-bed' ? BED_KILL_TIMING : KILL_TIMING;
+    // the bed her inverted head moves over the edge, and in the wardrobe she leans in behind the
+    // grabbing hand, so re-read that bone after every mixer tick for both close-ups.
+    const timing = this.mode === 'under-bed'
+      ? BED_KILL_TIMING
+      : this.mode === 'wardrobe'
+        ? WARDROBE_KILL_TIMING
+        : KILL_TIMING;
     if (this.mode === 'under-bed') {
+      // Keep the camera low and level on the bedside gap while she climbs onto the bed, then snap
+      // straight to her inverted head the moment she drops down into the jumpscare.
+      const p = player.getPosition();
+      const target = this.elapsed >= BED_KILL_TIMING.REVEAL - 0.14
+        ? this.deps.ai.getKillLookTarget()
+        : this.bedLookAnchor;
+      const vx = target.x - p.x;
+      const vz = target.z - p.z;
+      this.targetYaw = Math.atan2(-vx, -vz);
+      this.targetPitch = Math.atan2(target.y - p.y, Math.max(0.001, Math.hypot(vx, vz)));
+    } else if (this.mode === 'wardrobe') {
+      const p = player.getPosition();
+      const face = this.deps.ai.getWardrobeFaceTarget
+        ? this.deps.ai.getWardrobeFaceTarget()
+        : this.deps.ai.getKillLookTarget();
+      const vx = face.x - p.x;
+      const vz = face.z - p.z;
+      this.targetYaw = Math.atan2(-vx, -vz);
+      this.targetPitch = Math.atan2(face.y - p.y, Math.max(0.001, Math.hypot(vx, vz)));
+    } else if (this.mode !== 'standing') {
       const p = player.getPosition();
       const eye = this.deps.ai.getKillLookTarget();
       const vx = eye.x - p.x;
@@ -233,22 +368,48 @@ export class DaayanKill {
       this.targetYaw = Math.atan2(-vx, -vz);
       this.targetPitch = Math.atan2(eye.y - p.y, Math.max(0.001, Math.hypot(vx, vz)));
     }
-    const t = Math.min(1, this.elapsed / timing.LOOK_LOCK);
+    // Wardrobe: stare at the closed doors until they burst open (OPEN), then whip onto her charging
+    // face in 0.07 s and keep tracking the head bone. Standing/bed keep their existing look lock.
+    const lockStart = this.mode === 'wardrobe' ? WARDROBE_KILL_TIMING.OPEN : 0;
+    const lockDur = this.mode === 'wardrobe' ? 0.07 : timing.LOOK_LOCK;
+    const t = Math.min(1, Math.max(0, (this.elapsed - lockStart) / lockDur));
     const eased = t * t * (3 - 2 * t);
     player.look(
       lerpAngle(this.startYaw, this.targetYaw, eased),
       this.startPitch + (this.targetPitch - this.startPitch) * eased,
     );
 
-    if (this.mode === 'standing' && !this.grabbed && this.elapsed >= KILL_TIMING.GRAB) {
-      this.grabbed = true;
-      this.addShake(0.006);
-    }
-
-    if (!this.hit && this.elapsed >= timing.HIT) {
-      this.hit = true;
-      fx.flash();
-      this.addShake(0.02);
+    if (this.mode === 'under-bed') {
+      if (!this.bedClimbed && this.elapsed >= BED_KILL_TIMING.CLIMB_SFX) {
+        this.bedClimbed = true;
+        this.deps.onBedClimb?.();
+      }
+      if (!this.revealed && this.elapsed >= BED_KILL_TIMING.REVEAL) {
+        this.revealed = true;
+        fx.pulseOnly?.();
+        this.addShake(0.026);
+        this.deps.onReveal?.();
+      }
+    } else if (this.mode === 'wardrobe') {
+      // Swordless, bloodless jumpscare: impact is vignette pulse + shake + stinger on face arrival,
+      // never fx.flash() (blood splatter) and never a sword HIT beat. After the short hold it cuts to black.
+      if (!this.revealed && this.elapsed >= WARDROBE_KILL_TIMING.GRAB) {
+        this.revealed = true;
+        this.grabbed = true;
+        fx.pulseOnly?.();
+        this.addShake(0.055);
+        this.deps.onReveal?.();
+      }
+    } else {
+      if (!this.grabbed && this.elapsed >= KILL_TIMING.GRAB) {
+        this.grabbed = true;
+        this.addShake(0.006);
+      }
+      if (!this.hit && this.elapsed >= KILL_TIMING.HIT) {
+        this.hit = true;
+        fx.flash();
+        this.addShake(0.02);
+      }
     }
 
     if (!this.blacked && this.elapsed >= timing.BLACK) {
@@ -268,8 +429,20 @@ export class DaayanKill {
       }
     }
 
+    // Subtle escalating shudder while her mouth unhinges during the approach, then full struggle
+    // tremor while she holds you at the lens after the maw impact.
+    if (this.mode === 'wardrobe' && this.elapsed >= WARDROBE_KILL_TIMING.APPROACH_START && this.elapsed < WARDROBE_KILL_TIMING.GRAB) {
+      const u = (this.elapsed - WARDROBE_KILL_TIMING.APPROACH_START) / (WARDROBE_KILL_TIMING.GRAB - WARDROBE_KILL_TIMING.APPROACH_START);
+      const amp = 0.002 + 0.006 * u * u;
+      camera.rotateX(Math.sin(this.elapsed * 83) * amp);
+      camera.rotateY(Math.cos(this.elapsed * 69) * amp);
+    } else if (this.mode === 'wardrobe' && this.elapsed >= WARDROBE_KILL_TIMING.GRAB && this.elapsed < timing.BLACK) {
+      camera.rotateX(Math.sin(this.elapsed * 91) * 0.009);
+      camera.rotateY(Math.cos(this.elapsed * 77) * 0.009);
+    }
+
     fx.update(dt);
-    if (this.elapsed >= (this.mode === 'under-bed' ? BED_KILL_TIMING.END : KILL_TIMING.END)) {
+    if (this.elapsed >= timing.END) {
       this.finish();
     }
   }

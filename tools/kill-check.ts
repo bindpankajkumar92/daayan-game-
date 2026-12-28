@@ -7,7 +7,10 @@
  * rewired, and they are all testable with fakes.
  */
 
-import { DaayanKill, KILL_TIMING, BED_KILL_TIMING, type KillDeps, type Point3 } from '../src/ai/DaayanKill.js';
+import {
+  DaayanKill, KILL_TIMING, BED_KILL_TIMING, WARDROBE_KILL_TIMING,
+  type KillDeps, type Point3, type WardrobeKillPose,
+} from '../src/ai/DaayanKill.js';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = ''): void {
@@ -45,6 +48,10 @@ class FakeAI {
   began = false;
   anchor: Point3 | null = null;
   yaw: number | null = null;
+  /** Non-null while the player hides in a wardrobe: her fixed square-on staging pose. */
+  wardrobePose: WardrobeKillPose | null = null;
+  /** Animated head override for close-ups; falls back to her standing eye. */
+  lookOverride: Point3 | null = null;
   getPosition(): Point3 {
     return this.pos;
   }
@@ -57,8 +64,17 @@ class FakeAI {
   beginBedKill(anchor: Point3, yaw: number): boolean {
     return this.begin(anchor, yaw);
   }
+  beginWardrobeKill(anchor: Point3, yaw: number): boolean {
+    if (!this.wardrobePose) return false;
+    return this.begin(anchor, yaw);
+  }
   getKillLookTarget(): Point3 {
-    return this.eye;
+    return this.lookOverride ?? this.eye;
+  }
+  getWardrobeKillAnchor(): WardrobeKillPose | null {
+    return this.wardrobePose
+      ? { anchor: { ...this.wardrobePose.anchor }, yaw: this.wardrobePose.yaw }
+      : null;
   }
   private begin(anchor: Point3, yaw: number): boolean {
     if (!this.allow) return false;
@@ -74,6 +90,7 @@ class FakeAI {
 class FakeFx {
   began = 0;
   flashes = 0;
+  pulses = 0;
   black: { value: number; seconds: number } | null = null;
   resets = 0;
   begin(): void {
@@ -81,6 +98,9 @@ class FakeFx {
   }
   flash(): void {
     this.flashes++;
+  }
+  pulseOnly(): void {
+    this.pulses++;
   }
   setBlack(value: number, seconds: number): void {
     this.black = { value, seconds };
@@ -120,19 +140,23 @@ function harness(allow = true) {
   const fx = new FakeFx();
   let respawns = 0;
   let deaths = 0;
+  let bedClimbs = 0;
+  let reveals = 0;
   const deps: KillDeps = {
     player,
     ai,
     hud,
     camera,
     fx,
+    onBedClimb: () => bedClimbs++,
+    onReveal: () => reveals++,
     onRespawn: () => respawns++,
     onDeath: () => deaths++,
   };
   const kill = new DaayanKill(deps);
   return {
     kill, player, ai, hud, camera, fx,
-    counts: () => ({ respawns, deaths }),
+    counts: () => ({ respawns, deaths, bedClimbs, reveals }),
   };
 }
 
@@ -204,7 +228,7 @@ function step(kill: DaayanKill, seconds: number): void {
   check('reset releases the player', !h.player.locked);
 }
 
-// --- Under-bed: fixed pocket, inverted head, delayed sword hit ---------------
+// --- Under-bed: climb, suspense pause, upside-down jumpscare (NO sword, NO blood) ---
 {
   const h = harness();
   h.player.pos = { x: 0, y: 0.27, z: 0 };
@@ -215,20 +239,108 @@ function step(kill: DaayanKill, seconds: number): void {
   check('under-bed anchor is 1.05 m from the pocket', Math.abs(dist - 1.05) < 1e-6, `${dist}`);
   const original = { ...h.player.pos };
 
-  // Simulate the real rig's animated head dropping after the mixer tick.
-  h.ai.eye = { x: 0, y: 0.65, z: -1.05 };
-  step(h.kill, 1);
-  const last = h.player.looks[h.player.looks.length - 1];
-  check('camera follows the inverted head', Math.abs(last.pitch - Math.atan2(0.38, 1.05)) < 1e-6,
-    `pitch ${last.pitch}`);
+  // During the climb/suspense beat, the camera holds steady on the bedside gap (0.34 m), NOT up at the mattress!
+  h.ai.lookOverride = { x: 0, y: 1.55, z: -0.60 };
+  step(h.kill, 1.0);
+  const climbLook = h.player.looks[h.player.looks.length - 1];
+  check('camera holds low on bedside gap while she climbs onto the bed',
+    Math.abs(climbLook.pitch - Math.atan2(0.07, 1.05)) < 1e-6, `pitch ${climbLook.pitch.toFixed(4)}`);
+  check('no jumpscare or blood fires during climb pause',
+    h.fx.flashes === 0 && h.fx.pulses === 0 && h.counts().reveals === 0 && h.camera.rx === 0);
+  check('bed-climb SFX fires once during the climb before reveal',
+    h.counts().bedClimbs === 1, `bedClimbs=${h.counts().bedClimbs}`);
+
+  // Sudden upside-down reveal: head drops below the lip, camera snaps onto her inverted face,
+  // dark pulse + stinger fire once, and blood splatter NEVER fires.
+  h.ai.lookOverride = { x: 0, y: 0.29, z: -0.98 };
+  step(h.kill, BED_KILL_TIMING.REVEAL - 1.0 + 0.04);
+  const revealLook = h.player.looks[h.player.looks.length - 1];
+  check('camera snaps straight to her inverted face on reveal',
+    Math.abs(revealLook.pitch - Math.atan2(0.02, 0.98)) < 1e-4, `pitch ${revealLook.pitch.toFixed(4)}`);
   check('player remains under the bed', h.player.pos.x === original.x &&
     h.player.pos.y === original.y && h.player.pos.z === original.z);
-  check('there is no standing left-hand grab beat', h.camera.rx === 0 && h.camera.ry === 0 && h.camera.rz === 0);
-  check('sword waits for the climb and inverted peek', h.fx.flashes === 0);
-  step(h.kill, BED_KILL_TIMING.HIT - 1 + 0.02);
-  check('under-bed sword hits once', h.fx.flashes === 1, `${h.fx.flashes}`);
-  step(h.kill, BED_KILL_TIMING.END - BED_KILL_TIMING.HIT + 0.05);
-  check('under-bed finish respawns once', h.counts().respawns === 1 && h.counts().deaths === 0);
+  check('under-bed reveal fires pulse + stinger + shake once with zero blood',
+    h.fx.pulses === 1 && h.counts().reveals === 1 && h.fx.flashes === 0 && h.camera.rx !== 0,
+    `pulses=${h.fx.pulses} reveals=${h.counts().reveals} flashes=${h.fx.flashes}`);
+  step(h.kill, BED_KILL_TIMING.END - BED_KILL_TIMING.REVEAL + 0.05);
+  check('under-bed finish respawns once without ever triggering blood',
+    h.counts().respawns === 1 && h.counts().deaths === 0 && h.fx.flashes === 0);
+}
+
+// --- Wardrobe: sudden door yank, fast face-in-POV jumpscare, NO sword and NO blood ------------
+{
+  const h = harness();
+  // The pocket sits 0.95 m behind the doors she is staged in front of (pocket eye height 1.35).
+  h.player.pos = { x: 4.0, y: 1.35, z: 16.65 };
+  h.player.facing = { yaw: 0.3, pitch: -0.05 };
+  h.ai.wardrobePose = { anchor: { x: 4.0, y: 0, z: 15.7 }, yaw: 0 };
+  check('wardrobe start uses its own clip', h.kill.start(true, 'wardrobe'));
+  check('wardrobe mode is exposed', h.kill.getMode() === 'wardrobe');
+  check('wardrobe anchor is the staged square-on pose, not the approach line',
+    h.ai.anchor !== null && h.ai.anchor.x === 4.0 && h.ai.anchor.y === 0 && h.ai.anchor.z === 15.7 &&
+    h.ai.yaw === 0,
+    h.ai.anchor ? `${h.ai.anchor.x},${h.ai.anchor.y},${h.ai.anchor.z} yaw ${h.ai.yaw}` : 'none');
+  const original = { ...h.player.pos };
+
+  const head = { x: 4.05, y: 1.42, z: 16.5 };
+  h.ai.lookOverride = head;
+  step(h.kill, WARDROBE_KILL_TIMING.OPEN - 0.02);
+  let look = h.player.looks[h.player.looks.length - 1];
+  check('camera stares at closed doors until they burst open',
+    Math.abs(look.yaw - 0.3) < 1e-6 && h.fx.pulses === 0 && h.counts().reveals === 0);
+
+  step(h.kill, 0.15); // past OPEN + whip lock, before GRAB impact
+  look = h.player.looks[h.player.looks.length - 1];
+  const wantYaw = Math.atan2(-(head.x - original.x), -(head.z - original.z));
+  const wantPitch = Math.atan2(head.y - original.y, Math.hypot(head.x - original.x, head.z - original.z));
+  check('doors open and camera whips onto her charging head', Math.abs(look.yaw - wantYaw) < 1e-6 &&
+    Math.abs(look.pitch - wantPitch) < 1e-6,
+    `yaw ${look.yaw.toFixed(3)} pitch ${look.pitch.toFixed(3)}`);
+  check('player remains in the wardrobe pocket', h.player.pos.x === original.x &&
+    h.player.pos.y === original.y && h.player.pos.z === original.z);
+  check('no blood and no jumpscare sting before the face-slam beat',
+    h.fx.flashes === 0 && h.fx.pulses === 0 && h.counts().reveals === 0);
+
+  step(h.kill, WARDROBE_KILL_TIMING.GRAB - h.kill.getElapsed() + 0.03);
+  check('wardrobe face-slam fires pulseOnly + stinger + shake with ZERO blood flash',
+    h.fx.pulses === 1 && h.counts().reveals === 1 && h.fx.flashes === 0,
+    `pulses=${h.fx.pulses} reveals=${h.counts().reveals} flashes=${h.fx.flashes}`);
+
+  step(h.kill, WARDROBE_KILL_TIMING.BLACK - h.kill.getElapsed() - 0.04);
+  check('close-up holds without blood before the cut to black',
+    h.fx.flashes === 0 && h.fx.pulses === 1 && h.fx.black === null);
+  step(h.kill, 0.1);
+  check('wardrobe cuts straight to black after the hold (no blood hold)',
+    h.fx.black !== null && h.fx.black.value === 1 && h.fx.flashes === 0);
+  step(h.kill, WARDROBE_KILL_TIMING.END - h.kill.getElapsed() + 0.05);
+  check('wardrobe finish respawns once',
+    h.counts().respawns === 1 && h.counts().deaths === 0,
+    `${h.counts().respawns} respawn, ${h.counts().deaths} death`);
+  check('wardrobe never splatters blood at any point', h.fx.flashes === 0);
+  check('wardrobe sequence is inactive after finish', !h.kill.isActive());
+  check('wardrobe finish restores control', !h.player.locked && !h.hud.cinematic);
+}
+
+// --- Wardrobe jumpscare on the last life goes to death card without sword/blood -----------------
+{
+  const h = harness();
+  h.player.pos = { x: 4.0, y: 1.35, z: 16.65 };
+  h.ai.wardrobePose = { anchor: { x: 4.0, y: 0, z: 15.7 }, yaw: 0 };
+  check('last-life wardrobe jumpscare starts', h.kill.start(false, 'wardrobe'));
+  step(h.kill, WARDROBE_KILL_TIMING.END + 0.1);
+  check('last-life wardrobe jumpscare ends on death once with zero blood',
+    h.counts().deaths === 1 && h.counts().respawns === 0 && h.fx.flashes === 0,
+    `deaths=${h.counts().deaths} respawns=${h.counts().respawns} flashes=${h.fx.flashes}`);
+}
+
+// --- Wardrobe without an active spot falls back -----------------------------
+{
+  const h = harness();
+  h.player.pos = { x: 4.0, y: 1.35, z: 16.65 };
+  check('wardrobe start refuses without an active wardrobe spot',
+    h.kill.start(true, 'wardrobe') === false);
+  check('refused wardrobe start leaves the player and HUD alone',
+    !h.player.locked && !h.hud.cinematic && h.fx.began === 0 && !h.kill.isActive());
 }
 
 // --- Missing clip fallback --------------------------------------------------

@@ -59,6 +59,7 @@ export class TouchControls {
   private wantRun = false;
   private wantCrouch = false;
   private onInteract: () => void = () => {};
+  private onSecondary: () => void = () => {};
   private onPause: () => void = () => {};
   private onToggleDebug: () => void = () => {};
 
@@ -93,6 +94,8 @@ export class TouchControls {
   private pointerLocked = false;
 
   private interactBtn: HTMLButtonElement | null = null;
+  private secondaryBtn: HTMLButtonElement | null = null;
+  private secondaryLabelKey = '';
   private runBtn: HTMLButtonElement | null = null;
   private crouchBtn: HTMLButtonElement | null = null;
   private interactionVerb: InteractionVerb = 'interact';
@@ -148,6 +151,17 @@ export class TouchControls {
     this.interactBtn = this.addButton('interact', 'INTERACT', '●', { right: SIDE, bottom: btm(14) }, () =>
       this.onInteract(),
     );
+    // Contextual secondary action (doors: LOCK / UNLOCK / CLOSE & LOCK). Sits beside INTERACT only
+    // while the aimed object actually offers one, so the thumb row is unchanged everywhere else.
+    this.secondaryBtn = this.addButton(
+      'lock',
+      'LOCK',
+      '=',
+      { right: 'calc(96px + env(safe-area-inset-right, 0px))', bottom: btm(11) },
+      () => this.onSecondary(),
+    );
+    this.secondaryBtn.classList.add('tc-secondary');
+    this.secondaryBtn.style.display = 'none';
     this.runBtn = this.addButton('run', 'RUN', '»', { right: SIDE, bottom: btm(92) }, () => {
       this.wantRun = !this.wantRun;
       this.refreshToggleStyles();
@@ -181,6 +195,28 @@ export class TouchControls {
 
   setOnInteract(fn: () => void): void {
     this.onInteract = fn;
+  }
+
+  setOnSecondary(fn: () => void): void {
+    this.onSecondary = fn;
+  }
+
+  /** Show or hide the touch secondary button; `labelKey` is translated through Strings. */
+  setSecondaryAction(labelKey: string | null): void {
+    const btn = this.secondaryBtn;
+    if (!btn) return;
+    if (labelKey === null) {
+      if (this.secondaryLabelKey !== '') {
+        this.secondaryLabelKey = '';
+        btn.style.display = 'none';
+      }
+      return;
+    }
+    if (this.secondaryLabelKey === labelKey && btn.style.display !== 'none') return;
+    this.secondaryLabelKey = labelKey;
+    btn.style.display = 'flex';
+    const lab = btn.querySelector<HTMLElement>('.tc-lab');
+    if (lab) lab.textContent = localize(labelKey);
   }
 
   setInteractionVerb(verb: InteractionVerb): void {
@@ -354,6 +390,10 @@ export class TouchControls {
     for (const button of this.buttons) {
       const label = button.el.querySelector<HTMLElement>('.tc-lab');
       if (!label) continue;
+      if (button.el === this.secondaryBtn) {
+        if (this.secondaryLabelKey !== '') label.textContent = localize(this.secondaryLabelKey);
+        continue;
+      }
       label.textContent = localize(button.el === this.interactBtn ? interaction : button.label);
     }
   }
@@ -545,6 +585,10 @@ export class TouchControls {
         e.preventDefault();
         if (!e.repeat) this.onInteract();
       }
+      if (e.key === 'l' || e.key === 'L') {
+        e.preventDefault();
+        if (!e.repeat) this.onSecondary();
+      }
       if (e.key === 'Shift') {
         if (!this.wantRun) {
           this.wantRun = true;
@@ -649,6 +693,8 @@ function injectButtonStyles(): HTMLStyleElement {
       will-change: transform;
     }
     .tc-btn.tc-small { width: 48px; height: 48px; gap: 2px; }
+    .tc-btn.tc-secondary { width: 76px; height: 68px; border-radius: 34px; }
+    .tc-btn.tc-secondary .tc-lab { font-size: 8px; letter-spacing: 0.03em; }
     .tc-ico {
       font: 400 17px/1 system-ui, sans-serif; opacity: 0.92;
       text-shadow: 0 1px 3px rgba(0,0,0,0.85);

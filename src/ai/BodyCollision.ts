@@ -49,6 +49,10 @@ function overlaps(b: AABB, x: number, z: number, r: number): boolean {
   return dx * dx + dz * dz < r * r;
 }
 
+function centerInside(b: AABB, x: number, z: number): boolean {
+  return x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ;
+}
+
 /** Push (x, z) out of one box along the shortest way, writing the result into `out`. */
 function pushOut(b: AABB, x: number, z: number, r: number, out: { x: number; z: number }): void {
   const cx = Math.min(Math.max(x, b.minX), b.maxX);
@@ -122,7 +126,10 @@ export function moveBody(
       // A swinging leaf's keep-out is for the player's eye, not a wall. See DoorPieces.
       if (doorPieceKind(b) === 'leaf') continue;
       near.push(b);
-      if (overlaps(b, fromX, fromZ, radius)) ignored.add(b);
+      // Only ignore when her *centre* starts truly inside the box (e.g. a door shut around her).
+      // Ignoring merely on radius overlap (< 0.28 m) let corner grazing disable wall and door
+      // colliders one frame at a time and walk straight through both.
+      if (centerInside(b, fromX, fromZ)) ignored.add(b);
     }
   }
 
@@ -134,8 +141,8 @@ export function moveBody(
   for (let i = 0; i < steps; i++) {
     x += sx;
     z += sz;
-    // Two passes: pushing out of one box can press into a neighbour at a corner.
-    for (let pass = 0; pass < 2; pass++) {
+    // Four passes so tight wall+door corners settle without leaving a frame of penetration.
+    for (let pass = 0; pass < 4; pass++) {
       let moved = false;
       for (const b of near) {
         if (ignored.has(b)) continue;

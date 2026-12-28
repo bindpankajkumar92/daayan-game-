@@ -69,8 +69,8 @@ function toVec(p: { x: number; y: number; z: number } | null): Vec3 | null {
 /**
  * IDLE — she is awake but not yet doing anything, and she is not a threat.
  *
- * This is where she starts, per the wake-on-trigger design: parked where the model already sits, in
- * the ritual room, running no behaviour at all until something wakes her. Keeping the early game calm
+ * This is where she starts, per the wake-on-trigger design: parked at her spawn (her black magic room),
+ * running no behaviour at all until something wakes her. Keeping the early game calm
  * is the point — the first thing the player should experience is her *moving*, which is far more
  * frightening than an AI that was already hunting before they arrived.
  */

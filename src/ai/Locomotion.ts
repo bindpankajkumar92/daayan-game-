@@ -101,6 +101,23 @@ export class Locomotion {
     return this.holding;
   }
 
+  /** Plant the feet immediately for a deliberate physical action (battering a locked door). */
+  halt(): void {
+    this.state.velocity.x = 0;
+    this.state.velocity.z = 0;
+    this.state.speed = 0;
+  }
+
+  /** Rotate the body toward a world point without translating her, rate-limited like walking turns. */
+  faceToward(point: Vec3, turnSpeedDeg: number, dt: number): void {
+    const dx = point.x - this.state.position.x;
+    const dz = point.z - this.state.position.z;
+    if (dx * dx + dz * dz < 1e-6) return;
+    const wantYaw = Math.atan2(dx, dz);
+    const maxTurn = ((turnSpeedDeg * Math.PI) / 180) * dt;
+    this.state.yaw = approachAngle(this.state.yaw, wantYaw, maxTurn);
+  }
+
   /**
    * Ask to look at an absolute yaw/pitch. Null yaw means "follow the body".
    *

@@ -263,6 +263,40 @@ export function stampKillClipGrip(clip: AnimationClip, root: Object3D): boolean 
  * dispose — the bone belongs to her root, which ModelProps already removes, and the geometry belongs
  * to the ModelLoader cache.
  */
+/**
+ * Attach an already-loaded sword Group to Daayan's hand with the measured grip transform. Split out
+ * from `armDaayan` so headless rig tests can build the exact runtime hand+sword hierarchy without a
+ * ModelLoader round trip. Returns the `daayan.sword` holder, or null if the hand bone is missing.
+ */
+export function attachDaayanSwordMesh(daayan: Object3D, swordRoot: Object3D): Object3D | null {
+  const bone = daayan.getObjectByName(HAND_BONE);
+  if (!bone) return null;
+  swordRoot.name = 'daayan.sword.mesh';
+  // The file's +y runs from pommel to tip; the blade pivot below turns it onto the hand's z. Seating
+  // the grip centre on the pivot origin keeps the guard above the fist and the pommel below it.
+  swordRoot.position.set(0, -SWORD_GRIP_Y, 0);
+  swordRoot.rotation.set(0, MathUtils.degToRad(SWORD_ROLL_DEG), 0);
+
+  const blade = new Group();
+  blade.name = 'daayan.sword.blade';
+  // +90 rather than -90: turning the sword's +y (pommel-to-tip) onto -x seats the grip cleanly.
+  blade.rotation.z = Math.PI / 2;
+  blade.add(swordRoot);
+
+  const holder = new Group();
+  holder.name = 'daayan.sword';
+  holder.position.set(GRIP_POS.x, GRIP_POS.y, GRIP_POS.z);
+  holder.rotation.set(
+    MathUtils.degToRad(GRIP_ROT.x),
+    MathUtils.degToRad(GRIP_ROT.y),
+    MathUtils.degToRad(GRIP_ROT.z),
+  );
+  holder.scale.setScalar(SWORD_SCALE);
+  holder.add(blade);
+  bone.add(holder);
+  return holder;
+}
+
 export function armDaayan(
   loader: ModelLoader,
   daayan: Object3D,
@@ -281,31 +315,7 @@ export function armDaayan(
   void (async () => {
     try {
       const { root } = await loader.load(SWORD_FILE);
-      root.name = 'daayan.sword.mesh';
-      // The file's +y runs from pommel to tip; the blade pivot below turns it onto the hand's z. Seating
-      // the grip centre on the pivot origin keeps the guard above the fist and the pommel below it.
-      root.position.set(0, -SWORD_GRIP_Y, 0);
-      root.rotation.y = MathUtils.degToRad(SWORD_ROLL_DEG);
-
-      const blade = new Group();
-      blade.name = 'daayan.sword.blade';
-      // +90 rather than -90: the knife's blade ran along its local -x, so turning the sword's +y
-      // (pommel-to-tip) onto -x makes it hang down from the fist like the knife did, not point outward.
-      blade.rotation.z = Math.PI / 2;
-      blade.add(root);
-
-      // Written rather than nudged: the cached Group is shared, so it may not be assumed to be clean.
-      const holder = new Group();
-      holder.name = 'daayan.sword';
-      holder.position.set(GRIP_POS.x, GRIP_POS.y, GRIP_POS.z);
-      holder.rotation.set(
-        MathUtils.degToRad(GRIP_ROT.x),
-        MathUtils.degToRad(GRIP_ROT.y),
-        MathUtils.degToRad(GRIP_ROT.z),
-      );
-      holder.scale.setScalar(SWORD_SCALE);
-      holder.add(blade);
-      bone.add(holder);
+      attachDaayanSwordMesh(daayan, root);
     } catch (err) {
       onError(err, `daayan:${SWORD_FILE}`);
     }
