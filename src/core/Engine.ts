@@ -79,7 +79,7 @@ export class Engine {
 
     this.scene = new Scene();
 
-    this.camera = new PerspectiveCamera(70, 1, 0.1, 200);
+    this.camera = new PerspectiveCamera(70, 1, 0.1, 80);
     this.camera.position.set(0, 1.7, 0); // eye height
     this.camera.lookAt(0, 1.7, -1);
 

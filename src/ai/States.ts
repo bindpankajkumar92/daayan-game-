@@ -49,6 +49,20 @@ function ahead(pos: Vec3, yaw: number, dist: number, y: number): Vec3 {
 }
 
 /**
+ * A plan-view point lifted to her own eye height, for aiming the *gaze* at a navigation target.
+ *
+ * A nav point carries its floor height, so looking straight at one from two metres away pitches her
+ * head some 40° down — and at arm's length almost straight at her own feet. The vision cone's vertical
+ * limit then rejects a standing player right in front of her face, which is exactly what happened
+ * when she was wedged near a search point: `VISION 0.00` while the player waved at her from a metre
+ * away, and she only reacted once the noise bar went red. Walking toward a floor point is fine; the
+ * gaze belongs on the horizon in that direction.
+ */
+function eyeLevel(ctx: AIContext, p: { x: number; z: number }): Vec3 {
+  return v(p.x, ctx.eye.y, p.z);
+}
+
+/**
  * A state's return value.
  *
  * `next` is declared as `{...} | undefined` rather than optional because the project builds with
@@ -365,7 +379,7 @@ export function makeSearch(cfg: DaayanConfig, planner: SearchPlanner): DaayanSta
         planner.beginPause(ctx.now, cfg.searchPauseDuration);
         return { directive: { destination: null, lookAt: null }, next: undefined };
       }
-      return { directive: { destination: toVec(point.nav), lookAt: toVec(point.nav) }, next: undefined };
+      return { directive: { destination: toVec(point.nav), lookAt: eyeLevel(ctx, point.nav) }, next: undefined };
     },
   };
 }
@@ -414,7 +428,7 @@ export function makeChase(cfg: DaayanConfig, planner: SearchPlanner): DaayanStat
       if (prediction) {
         // `complete`, not an interruption: this is the same hunt moving to its next phase, and CHASE
         // outranks INTERCEPT, so without the exemption the ladder would refuse and she would grind.
-        return { directive: { destination: prediction.point, lookAt: prediction.point }, next: { state: 'INTERCEPT', reason: 'lost-player' }, complete: true };
+        return { directive: { destination: prediction.point, lookAt: eyeLevel(ctx, prediction.point) }, next: { state: 'INTERCEPT', reason: 'lost-player' }, complete: true };
       }
 
       // She is chasing a memory she is already standing on: the player is not visible, her belief has
@@ -460,7 +474,7 @@ export function makeIntercept(cfg: DaayanConfig, planner: SearchPlanner): Daayan
       if (!prediction) {
         return { directive: STAND, next: { state: 'SEARCH', reason: 'lost-player' }, complete: true };
       }
-      return { directive: { destination: prediction.point, lookAt: prediction.point }, next: undefined };
+      return { directive: { destination: prediction.point, lookAt: eyeLevel(ctx, prediction.point) }, next: undefined };
     },
   };
 }

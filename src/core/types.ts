@@ -24,7 +24,13 @@ export type GameEventMap = {
   'noise:emitted': { pos: Vec3; radius: number; kind: 'footstep' | 'door' | 'object' | 'impact' | 'cat' };
   'noise:alert': { pos: Vec3; level: number };
   'item:collected': { id: EntityId; kind: 'key' | 'item' };
-  'door:state': { id: EntityId; state: 'locked' | 'unlocked' | 'open' | 'closed' | 'slam'; pos?: Vec3 };
+  /**
+   * `pos` is the doorway centre, where the audio cue is placed. `swingTime` is the leaf's tween
+   * duration in seconds (LockableDoor's `openTime`, or the short push-open swing) so the close cue can
+   * land its thud when the leaf visually reaches the frame. `pushed` marks an ajar leaf walked wide
+   * open by the player's body rather than swung by a press — a lighter touch, played a little softer.
+   */
+  'door:state': { id: EntityId; state: 'locked' | 'unlocked' | 'open' | 'closed' | 'slam'; pos?: Vec3; swingTime?: number; pushed?: boolean };
   /**
    * Daayan attacking a player-locked door. This is deliberately NOT `noise:emitted`: her own racket
    * must never fill the player's noise bar or make her investigate herself. Audio subscribes here.

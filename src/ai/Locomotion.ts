@@ -139,7 +139,12 @@ export class Locomotion {
     this.wantLookYaw = Math.atan2(dx, dz);
     // Clamp the pitch so she never looks straight up or down — beyond about 70° the head bone in this
     // rig starts to tear, and a target directly overhead is not something she should be craning at.
-    this.wantLookPitch = Math.max(-1.2, Math.min(1.2, Math.atan2(dy, Math.max(0.01, flat))));
+    //
+    // The downward limit is tighter than the upward one (35° vs 63°) for a gameplay reason on top of
+    // the rig's: the vision cone's vertical window is measured from this pitch, so a gaze pitched at
+    // the floor in front of her feet is a gaze that cannot see a standing player right in front of
+    // her. A floor-level target close by (a nav point she is about to reach) used to do exactly that.
+    this.wantLookPitch = Math.max(-0.6, Math.min(1.1, Math.atan2(dy, Math.max(0.01, flat))));
   }
 
   /**

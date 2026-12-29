@@ -42,6 +42,19 @@ const SETTLE_TIME = 0.5;
 const SHAKE_TIME = 0.26;
 /** Tight slab segments tracing the swung door leaf for Daayan's body (matches ModelProps). */
 const NPC_LEAF_SEGS = 10;
+/**
+ * Segments for the leaf's own solid keep-out boxes (player collision + near-plane hide test).
+ *
+ * 10, not the old 4: four axis-aligned boxes around a 60°-diagonal slab are a fat staircase that
+ * overstates the leaf by 10–15 cm, and with the leaf now solid that bloat is passage the player loses.
+ * The same trace is used for the hide test so a legal standing position beside the leaf can never be
+ * inside a hide box.
+ */
+const LEAF_KEEP_SEGS = 10;
+/** Seconds an ajar leaf takes to swing the rest of the way open when the player pushes into it. */
+const PUSH_OPEN_TIME = 0.45;
+/** How far from touching the leaf (metres, beyond the player's own radius) a push still registers. */
+const PUSH_TOUCH = 0.08;
 /** Seconds the leaf's own near-plane keep-outs stay parked below the world. */
 const PARK_Y_MIN = -60;
 const PARK_Y_MAX = -59.8;
@@ -71,7 +84,13 @@ export interface LockableDoorSpec {
   /** World rotation about +y added to the shut pose for `start: 'closed'`. */
   openAngleRad?: number;
   openTime: number;
-  /** Keep swung-leaf keep-outs while stationary open. Defaults to true for `closed`, false for ajar. */
+  /**
+   * Keep the swung-leaf keep-outs while the door stands open. Defaults to true for every leaf: the
+   * wood is solid to the player whether the door is shut or open, so a half-open door is walked
+   * *around* (or pushed the rest of the way open — see `tryPushOpen`), never through. The old default
+   * (false for ajar doors) let the player walk straight through the slab, which both clipped the
+   * camera through the wood and made the whole door vanish for the step it took.
+   */
   keepLeafWhenOpen?: boolean;
   openToast?: string;
   closeToast?: string;
@@ -405,7 +424,7 @@ export function armLockableDoor(
     return 1 + (widthScale - 1) * (1 - u);
   };
 
-  const keepLeafWhenOpen = spec.keepLeafWhenOpen ?? spec.start === 'closed';
+  const keepLeafWhenOpen = spec.keepLeafWhenOpen ?? true;
 
   // Doorway blocker — the only collider a shut leaf needs. Marked 'block' so NavGrid ignores it (she
   // plans through doorways and opens them at the door) while her body and the player collide with it.
@@ -424,10 +443,10 @@ export function armLockableDoor(
     return p.x + r > block.minX && p.x - r < block.maxX && p.z + r > block.minZ && p.z - r < block.maxZ;
   };
 
-  // Moving-leaf keep-outs for the player's eye. They run only while the leaf travels (or stays swung
-  // wide at 100°), never parked across an ajar 57° doorway where four boxes would narrow the passage.
+  // Moving-leaf keep-outs for the player. They run while the leaf travels and stay live while the door
+  // stands open (keepLeafWhenOpen): the leaf is solid wood to the player as much as to Daayan.
   const leafKeepBoxes: AABB[] = [];
-  const follow = trackLeaf(parts, deps.aabbs, deps.player, 4, leafKeepBoxes);
+  const follow = trackLeaf(parts, deps.aabbs, deps.player, LEAF_KEEP_SEGS, leafKeepBoxes);
   const dropLeafKeep = (): void => {
     for (const b of leafKeepBoxes) {
       b.minY = PARK_Y_MIN;
@@ -447,13 +466,23 @@ export function armLockableDoor(
   let busy = false;
   let locked = false;
   let lockWhenShut = false;
+  /** True once the player has pushed an ajar leaf the rest of the way open (see `tryPushOpen`). */
+  let pushedWide = false;
   // Restore starting pose after shut-pose width measurement above.
   pivot.rotation.y = open ? openPivotY : shutPivotY;
   root.updateWorldMatrix(true, true);
   let baseAngle = open ? openPivotY : shutPivotY;
   let shakeOffset = 0;
 
-  let eyeBoxes = leafBoxes(parts, 4);
+  /**
+   * Fully-open angle: the same 100°-from-shut swing a closed door opens by, in the direction the door
+   * opens. For a `closed` door that is its `openPivotY`; for an ajar door it is the extra swing past
+   * the placed rest pose that a push gives it.
+   */
+  const openSign = Math.sign(openPivotY - shutPivotY) || 1;
+  const widePivotY = shutPivotY + openSign * Math.max(Math.abs(openPivotY - shutPivotY), spec.openAngleRad ?? DEFAULT_OPEN_ANGLE);
+
+  let eyeBoxes = leafBoxes(parts, LEAF_KEEP_SEGS);
   const leafCenter = new Vector3(op.x, (op.y0 + op.top) / 2, op.z);
 
   // Small two-sided sliding bolt on the leaf, so locked/unlocked is readable even with the sound off.
@@ -663,7 +692,7 @@ export function armLockableDoor(
     if (spanFitGroup) spanFitGroup.scale.x = spanScaleAt(baseAngle);
     root.updateWorldMatrix(true, true);
     placeBoltGroups();
-    eyeBoxes = leafBoxes(parts, 4);
+    eyeBoxes = leafBoxes(parts, LEAF_KEEP_SEGS);
     syncNpcLeaf();
     if (eyeBoxes.length > 0) {
       let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
@@ -677,11 +706,113 @@ export function armLockableDoor(
     syncAnchors();
   };
 
-  const emitState = (state: 'locked' | 'unlocked' | 'open' | 'closed'): void => {
+  /**
+   * True when the player's body is outside the arc the leaf would sweep swinging from its current
+   * angle to `targetAngle`. The leaf is a radius from the hinge: a body is in the way when it is
+   * within the leaf's reach and its bearing from the hinge falls inside the swept sector, widened by
+   * the angle a body of its radius subtends at that distance.
+   */
+  const sweepClearOfPlayer = (targetAngle: number): boolean => {
+    const p = deps.player.position;
+    const r = deps.player.getRadius() + 0.06;
+    const px = p.x - hinge.x;
+    const pz = p.z - hinge.z;
+    const dist = Math.hypot(px, pz);
+    if (dist > shutSpan + r) return true;
+    if (dist < 0.05) return false;
+    const phiNow = shutFreeAngle - (pivot.rotation.y - shutPivotY);
+    const phiTo = shutFreeAngle - (targetAngle - shutPivotY);
+    const slack = Math.asin(Math.min(1, r / dist));
+    const lo = Math.min(phiNow, phiTo) - slack;
+    const hi = Math.max(phiNow, phiTo) + slack;
+    let a = Math.atan2(pz, px);
+    while (a < lo - Math.PI) a += Math.PI * 2;
+    while (a > lo + Math.PI) a -= Math.PI * 2;
+    return !(a >= lo && a <= hi);
+  };
+
+  /**
+   * Push-to-open: an ajar leaf the player walks into swings the rest of the way open.
+   *
+   * The leaf is solid to the player now, and an ajar door stands diagonally across its doorway — the
+   * gap beside it is narrower than a 0.70 m body on the 1.4 m kitchen/store/pooja openings. Walking at
+   * it would just stop the player, so the first contact while the player is moving *into* the leaf
+   * starts a short swing to `widePivotY` (100° from shut, the same fully-open angle a shut door opens
+   * to). The leaf moves away from the doorway centre, the player keeps walking, and the camera never
+   * enters the wood — which is what used to hide the whole door from the player's view.
+   *
+   * Brushing past the leaf sideways is not a push (velocity has to point into it), and if the player
+   * stands inside the arc the leaf would sweep, the push is refused and the leaf stays ajar.
+   */
+  const tryPushOpen = (): void => {
+    if (!open || busy || locked || pushedWide || baseAngle === widePivotY) return;
+    const player = deps.player;
+    const pos = player.position;
+    const reach = player.getRadius() + PUSH_TOUCH;
+    let touchX = 0;
+    let touchZ = 0;
+    let touching = false;
+    for (const b of leafKeepBoxes) {
+      if (b.maxY < -50) continue; // parked
+      if (pos.x + reach <= b.minX || pos.x - reach >= b.maxX) continue;
+      if (pos.z + reach <= b.minZ || pos.z - reach >= b.maxZ) continue;
+      touchX = Math.min(b.maxX, Math.max(b.minX, pos.x));
+      touchZ = Math.min(b.maxZ, Math.max(b.minZ, pos.z));
+      touching = true;
+      break;
+    }
+    if (!touching) return;
+    const vel = player.velocity as { x: number; z: number } | undefined;
+    if (!vel) return;
+    if ((touchX - pos.x) * vel.x + (touchZ - pos.z) * vel.z <= 0.05) return;
+    if (!sweepClearOfPlayer(widePivotY)) return;
+
+    busy = true;
+    pushedWide = true;
+    activateLeafKeep();
+    // The leaf was already "open" (ajar); this is the swing itself, so audio gets its own open cue
+    // marked as a push and timed to the short PUSH_OPEN_TIME swing rather than the full openTime.
+    emitState('open', { pushed: true, swingTime: PUSH_OPEN_TIME });
+    const startAngle = baseAngle;
+    const settle = (): void => {
+      deps.tween(SETTLE_TIME, (k) => {
+        const done = follow();
+        if (!done && k >= 1) {
+          settle();
+          return;
+        }
+        if (done) {
+          busy = false;
+          if (!keepLeafWhenOpen) dropLeafKeep();
+        }
+      });
+    };
+    deps.tween(PUSH_OPEN_TIME, (k) => {
+      baseAngle = startAngle + (widePivotY - startAngle) * k;
+      applyPose();
+      if (k >= 1) {
+        if (follow()) {
+          busy = false;
+          if (!keepLeafWhenOpen) dropLeafKeep();
+        } else {
+          settle();
+        }
+      } else {
+        follow();
+      }
+    });
+  };
+
+  const emitState = (
+    state: 'locked' | 'unlocked' | 'open' | 'closed',
+    extra?: { pushed?: boolean; swingTime?: number },
+  ): void => {
     globalBus.emit('door:state', {
       id: spec.id,
       state,
       pos: new Vector3(op.x, op.y0 + 1.1, op.z),
+      swingTime: extra?.swingTime ?? spec.openTime,
+      ...(extra?.pushed ? { pushed: true } : {}),
     });
   };
 
@@ -737,6 +868,7 @@ export function armLockableDoor(
     busy = true;
     open = false;
     locked = false;
+    pushedWide = false;
     lockWhenShut = lockAfter;
     updateBoltVisual();
     activateLeafKeep();
@@ -778,6 +910,7 @@ export function armLockableDoor(
     }
     busy = true;
     open = true;
+    pushedWide = false;
     lockWhenShut = false;
     dropBlock();
     activateLeafKeep();
@@ -816,6 +949,8 @@ export function armLockableDoor(
   applyPose();
   updateBoltVisual();
   if (open) dropBlock();
+  // A door that starts ajar starts with its leaf solid to the player too (see keepLeafWhenOpen).
+  if (open && keepLeafWhenOpen) activateLeafKeep();
 
   return {
     id: spec.id,
@@ -854,8 +989,11 @@ export function armLockableDoor(
         }
       }
       // Hiding only the pivot leaves ModelProps' root-level storey/radius cull in charge, and avoids
-      // the old static ajar leaf-keep boxes that would otherwise sit at the closed pose.
+      // the old static ajar leaf-keep boxes that would otherwise sit at the closed pose. With the leaf
+      // solid this only fires when a swinging leaf sweeps onto the player — never at rest.
       pivot.visible = !inside;
+      // Walking into an ajar leaf swings it the rest of the way open instead of stopping the player.
+      tryPushOpen();
     },
     dispose: () => {
       housingGeo.dispose();

@@ -1,10 +1,16 @@
 /**
- * DoorLockAudio — positional audio for door locking and Daayan's locked-door pounding.
+ * DoorLockAudio — positional audio for ordinary door swings, door locking and Daayan's locked-door pounding.
  *
- * `heavyBang` ships five sequential closed-fist blows (`door-bang-1..5.mp3`), sliced from the CC0
- * recording "Heavy Door Fists Banging" by iamadam19 (SFXFree fs-362633; see
- * `sounds/door-pounding-options/CREDITS.md`). Every other cue array stays empty until sounds are
- * chosen for it, which means zero extra requests and silence for those cues.
+ * Shipped files:
+ *   - `open`  → `door-open.mp3`, pick #08 "Interior Wooden Door Opening" by RobSp1derp1g (CC0 1.0,
+ *               SFXFree fs-615422; `sounds/door-open-close-options/`).
+ *   - `close` → `door-close.mp3`, pick #16 "Gentle Wooden Door Close" by Timmeh515 (CC0 1.0,
+ *               SFXFree fs-413272; same shortlist).
+ *   - `heavyBang` → five closed-fist blows (`door-bang-1..5.mp3`), sliced from the CC0 recording
+ *               "Heavy Door Fists Banging" by iamadam19 (SFXFree fs-362633; see
+ *               `sounds/door-pounding-options/CREDITS.md`).
+ * Every other cue array stays empty until sounds are chosen for it, which means zero extra requests and
+ * silence for those cues.
  *
  * To add more sounds later:
  *   1. Put the files in `public/assets/audio/` (AudioManager serves everything from `/assets/audio/`).
@@ -16,7 +22,10 @@
  * Cue map:
  *   lock         player slides a bolt home (`door:state` locked)
  *   unlock       player releases a bolt (`door:state` unlocked)
- *   open / close ordinary leaf swings (only plays if you fill these; empty = silent)
+ *   open         leaf starts swinging open — player E, Daayan's ordinary open, a breach, or an ajar
+ *                leaf pushed wide by the player's body (`pushed: true`, played a little softer)
+ *   close        leaf starts swinging shut — delayed so the clip's thud lands when the leaf visually
+ *                meets the frame (see CLOSE_IMPACT_U)
  *   creepyStart  first creepy reaction as she reaches a locked door and begins her assault
  *   creepyVoice  creepy whispers/growls/breathing cues between the heavy blows
  *   creepyLoop   optional loop while she pounds (stops on breach, cancel/unlock, and scene dispose)
@@ -45,8 +54,10 @@ export interface DoorLockAudioFiles {
 export const DOOR_LOCK_AUDIO_FILES: DoorLockAudioFiles = {
   lock: [],
   unlock: [],
-  open: [],
-  close: [],
+  // Locked open pick #08 "Interior Wooden Door Opening" by RobSp1derp1g (CC0 1.0, SFXFree fs-615422).
+  open: ['door-open.mp3'],
+  // Locked close pick #16 "Gentle Wooden Door Close" by Timmeh515 (CC0 1.0, SFXFree fs-413272).
+  close: ['door-close.mp3'],
   creepyStart: [],
   creepyVoice: [],
   creepyLoop: [],
@@ -80,6 +91,20 @@ interface Slot {
   host: Object3D;
   sound: PositionalAudio | null;
 }
+
+/**
+ * Close-cue sync. HouseScene's tween runner applies `easeOutCubic`, so a leaf covers ~95 % of its
+ * swing at u = 0.63 of `openTime` — that is the moment it visually meets the frame. The chosen close
+ * clip (#16) puts its thud 0.20 s into the file (soft swing before it), so the cue is scheduled that
+ * much earlier: `delay = 0.63 * swingTime - 0.20` (≈ 0.52 s for the standard 1.15 s leaf).
+ */
+const CLOSE_IMPACT_U = 0.63;
+const CLOSE_THUD_AT_S = 0.2;
+const CLOSE_MAX_DELAY_S = 0.8;
+/** Swing used when a `door:state` event arrives without `swingTime` (LockableDoor's standard leaf). */
+const DEFAULT_SWING_S = 1.15;
+/** An ajar leaf walked wide open is a lighter touch than a press: played slightly softer. */
+const PUSH_OPEN_GAIN = 0.82;
 
 export interface DoorLockAudioHandle {
   dispose: () => void;
@@ -123,7 +148,7 @@ export function installDoorLockAudio(
     }
   }
 
-  const playFile = (cue: CueKind, file: string, pos: Vec3, intensity = 1): void => {
+  const playFile = (cue: CueKind, file: string, pos: Vec3, intensity = 1, delay = 0): void => {
     const key = keyOf(cue, file);
     const list = pools.get(key);
     if (!list || list.length === 0) return;
@@ -140,15 +165,23 @@ export function installDoorLockAudio(
     const jitter = cue === 'heavyBang' ? 0.08 : cue === 'creepyVoice' || cue === 'creepyStart' ? 0.14 : 0.05;
     snd.setPlaybackRate(1 + (Math.random() * 2 - 1) * jitter);
     const baseVol = TUNE[cue].volume ?? 0.9;
-    snd.setVolume(cue === 'heavyBang' ? baseVol * (0.85 + 0.15 * intensity) : baseVol);
-    snd.play();
+    snd.setVolume(
+      cue === 'heavyBang'
+        ? baseVol * (0.85 + 0.15 * intensity)
+        : cue === 'open' || cue === 'close'
+          ? baseVol * intensity
+          : baseVol,
+    );
+    // `delay` schedules the source on the WebAudio clock (three's Audio.play(delay)): the close cue
+    // uses it so the clip's thud lands on the frame instead of half a swing early.
+    snd.play(delay);
   };
 
-  const playRandom = (cue: CueKind, pos: Vec3, intensity = 1): void => {
+  const playRandom = (cue: CueKind, pos: Vec3, intensity = 1, delay = 0): void => {
     const options = cleanFiles(cue);
     if (options.length === 0) return;
     const file = options[Math.floor(Math.random() * options.length)] ?? options[0];
-    if (file) playFile(cue, file, pos, intensity);
+    if (file) playFile(cue, file, pos, intensity, delay);
   };
 
   const stopLoops = (): void => {
@@ -162,8 +195,13 @@ export function installDoorLockAudio(
       const pos = e.pos ?? fallbackPos;
       if (e.state === 'locked') playRandom('lock', pos);
       else if (e.state === 'unlocked') playRandom('unlock', pos);
-      else if (e.state === 'open') playRandom('open', pos);
-      else if (e.state === 'closed') playRandom('close', pos);
+      else if (e.state === 'open') playRandom('open', pos, e.pushed ? PUSH_OPEN_GAIN : 1);
+      else if (e.state === 'closed') {
+        // Schedule the close so its thud lands when the leaf visually meets the frame.
+        const swing = e.swingTime ?? DEFAULT_SWING_S;
+        const delay = Math.min(CLOSE_MAX_DELAY_S, Math.max(0, CLOSE_IMPACT_U * swing - CLOSE_THUD_AT_S));
+        playRandom('close', pos, 1, delay);
+      }
     }),
     globalBus.on('daayan:door-pounding', (e) => {
       switch (e.phase) {

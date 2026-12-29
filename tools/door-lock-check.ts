@@ -213,11 +213,16 @@ function attachHarness(root: Object3D, spec: LockableDoorSpec, useUpperWrapper =
   const items = new Map<string, Interactable>();
   const tweens: Tw[] = [];
   const stateEvents: string[] = [];
+  const stateDetails: { state: string; pushed?: boolean; swingTime?: number }[] = [];
   const offState = globalBus.on('door:state', (e) => {
-    if (e.id === spec.id) stateEvents.push(e.state);
+    if (e.id === spec.id) {
+      stateEvents.push(e.state);
+      stateDetails.push({ state: e.state, pushed: e.pushed, swingTime: e.swingTime });
+    }
   });
   const fakePlayer = {
     position: new Vector3(500, 500, 500),
+    velocity: new Vector3(),
     getRadius: () => 0.32,
   } as unknown as FPController;
   const deps = {
@@ -260,7 +265,7 @@ function attachHarness(root: Object3D, spec: LockableDoorSpec, useUpperWrapper =
     door?.dispose();
     root.clear();
   };
-  return { door, items, stateEvents, npcLeafSolids, runFor, dispose };
+  return { door, items, stateEvents, stateDetails, fakePlayer, npcLeafSolids, runFor, dispose };
 }
 
 for (const spec of LOCKABLE_AJAR_SPECS) {
@@ -269,7 +274,7 @@ for (const spec of LOCKABLE_AJAR_SPECS) {
   const { root, leafObjects } = await buildPlacedRoot(row);
   const initialOpenBox = meshBoxOf(leafObjects);
   const h = attachHarness(root, spec);
-  const { door, items, stateEvents, runFor, dispose } = h;
+  const { door, items, stateEvents, stateDetails, runFor, dispose } = h;
   console.log(`\n--- ${spec.id} ---`);
   if (!door) {
     check('armed', false);
@@ -351,8 +356,60 @@ for (const spec of LOCKABLE_AJAR_SPECS) {
   runFor(spec.openTime + 1.0);
   check('forceOpen clears lock, drops blocker and opens leaf', !door.isLocked() && door.isOpen() && !isShut(door));
   check('door state events cover lock, unlock, open and closed', stateEvents.includes('locked') && stateEvents.includes('unlocked') && stateEvents.includes('open') && stateEvents.includes('closed'));
+  check(
+    'door:state carries the leaf swingTime (openTime) so audio can sync the close thud',
+    stateDetails.filter((d) => d.state === 'open' && !d.pushed).length > 0 &&
+      stateDetails.filter((d) => d.state === 'open' && !d.pushed).every((d) => d.swingTime === spec.openTime) &&
+      stateDetails.filter((d) => d.state === 'closed').every((d) => d.swingTime === spec.openTime),
+  );
 
   dispose();
+}
+
+// Push-to-open: walking into an ajar leaf swings it wide (tryPushOpen). The leaf was already "open",
+// so this emits its own `open` cue marked `pushed` with the short push swing — audio plays the open
+// sound (a little softer) for the most common way the player opens a door in this house.
+{
+  const spec = LOCKABLE_AJAR_SPECS[0]!;
+  const row = MODEL_PLACEMENTS.find((p) => (p.id ?? p.name) === spec.placementId)!;
+  const { root, leafObjects } = await buildPlacedRoot(row);
+  const ajarBox = meshBoxOf(leafObjects);
+  const h = attachHarness(root, spec);
+  const door = h.door!;
+  const centre = ajarBox.getCenter(new Vector3());
+  let triggered = false;
+  outer: for (let dx = -1.3; dx <= 1.3; dx += 0.05) {
+    for (let dz = -1.3; dz <= 1.3; dz += 0.05) {
+      const px = centre.x + dx;
+      const pz = centre.z + dz;
+      const toX = centre.x - px;
+      const toZ = centre.z - pz;
+      const len = Math.hypot(toX, toZ) || 1;
+      h.fakePlayer.position.set(px, 1.0, pz);
+      h.fakePlayer.velocity.set((toX / len) * 2, 0, (toZ / len) * 2);
+      const before = h.stateDetails.length;
+      door.update(new Vector3(900, 900, 900));
+      if (h.stateDetails.length > before) {
+        triggered = true;
+        break outer;
+      }
+    }
+  }
+  const pushedEvent = h.stateDetails.find((d) => d.state === 'open' && d.pushed === true);
+  check(
+    'pushing an ajar leaf emits an open cue marked pushed with the short push swing',
+    triggered && !!pushedEvent && pushedEvent.swingTime === 0.45,
+    `triggered=${triggered} event=${JSON.stringify(pushedEvent)}`,
+  );
+  h.runFor(0.45 + 1.0);
+  const wideBox = meshBoxOf(leafObjects);
+  const moved = wideBox.getCenter(new Vector3()).distanceTo(ajarBox.getCenter(new Vector3()));
+  check(
+    'pushed leaf ends wide open, idle, with no blocker',
+    moved > 0.08 && !door.isBusy() && door.isOpen() && door.block.minY === -60,
+    `centre moved ${moved.toFixed(3)}m`,
+  );
+  h.dispose();
 }
 
 // The real HouseScene wrapper for the upper flat's front door keeps its id, start state and lockability.
@@ -580,7 +637,7 @@ async function runAiDoorScenario(unlockAfterBangs: number | null) {
 }
 
 // ---------------------------------------------------------------------------
-console.log('\n=== 4. DROP-IN AUDIO HOOKS (SILENT BY DEFAULT) ===');
+console.log('\n=== 4. DOOR AUDIO HOOKS (OPEN / CLOSE / HEAVY BANG) ===');
 {
   interface FakeSound {
     buffer: object | null;
@@ -589,11 +646,12 @@ console.log('\n=== 4. DROP-IN AUDIO HOOKS (SILENT BY DEFAULT) ===');
     rate: number;
     volume: number;
     plays: number;
+    delays: number[];
     setLoop(v: boolean): void;
     getLoop(): boolean;
     setPlaybackRate(v: number): void;
     setVolume(v: number): void;
-    play(): void;
+    play(delay?: number): void;
     stop(): void;
   }
   const hosts: { host: Object3D; file: string; snd: FakeSound }[] = [];
@@ -608,11 +666,12 @@ console.log('\n=== 4. DROP-IN AUDIO HOOKS (SILENT BY DEFAULT) ===');
         rate: 1,
         volume: 1,
         plays: 0,
+        delays: [],
         setLoop(v: boolean) { this.loop = v; },
         getLoop() { return this.loop; },
         setPlaybackRate(v: number) { this.rate = v; },
         setVolume(v: number) { this.volume = v; },
-        play() { this.plays++; this.isPlaying = true; },
+        play(delay = 0) { this.plays++; this.delays.push(delay); this.isPlaying = true; },
         stop() { this.isPlaying = false; },
       };
       hosts.push({ host, file, snd });
@@ -660,6 +719,44 @@ console.log('\n=== 4. DROP-IN AUDIO HOOKS (SILENT BY DEFAULT) ===');
     'default heavyBang plays hit #1 and hit #5 sequentially at door position',
     shipped1.some((h) => h.snd.plays === 1 && h.host.position.x === 4 && h.host.position.z === -2) &&
       shipped5.some((h) => h.snd.plays === 1 && h.host.position.x === 4 && h.host.position.z === -2),
+  );
+  // Player picks #08 (open) and #16 (close) from sounds/door-open-close-options/: both files ship on
+  // disk, open plays at the doorway with no delay, a pushed ajar open is softer, and close is delayed
+  // so its thud (0.20 s into the clip) lands when the easeOutCubic leaf visually meets the frame.
+  check(
+    'default open and close ship real audio files on disk',
+    DOOR_LOCK_AUDIO_FILES.open.length === 1 && DOOR_LOCK_AUDIO_FILES.close.length === 1 &&
+      [...DOOR_LOCK_AUDIO_FILES.open, ...DOOR_LOCK_AUDIO_FILES.close].every((f) => {
+        const p = path.join(audioDir, f);
+        return fs.existsSync(p) && fs.statSync(p).size > 1000;
+      }),
+    `${DOOR_LOCK_AUDIO_FILES.open.join(', ')} / ${DOOR_LOCK_AUDIO_FILES.close.join(', ')}`,
+  );
+  globalBus.emit('door:state', { id: 'door.x', state: 'open', pos: new Vector3(3, 1, -5), swingTime: 1.15 });
+  globalBus.emit('door:state', { id: 'door.x', state: 'open', pos: new Vector3(3, 1, -5), swingTime: 0.45, pushed: true });
+  globalBus.emit('door:state', { id: 'door.x', state: 'closed', pos: new Vector3(3, 1, -5), swingTime: 1.15 });
+  globalBus.emit('door:state', { id: 'door.x', state: 'closed', pos: new Vector3(3, 1, -5), swingTime: 1.0 });
+  const openHosts = hosts.filter((h) => h.file === DOOR_LOCK_AUDIO_FILES.open[0]);
+  const closeHosts = hosts.filter((h) => h.file === DOOR_LOCK_AUDIO_FILES.close[0]);
+  check(
+    'open plays at the doorway with no delay; pushed ajar open is softer',
+    openHosts.length === 3 &&
+      openHosts[0]!.snd.plays === 1 && openHosts[0]!.snd.delays[0] === 0 &&
+      openHosts[0]!.host.position.x === 3 && openHosts[0]!.host.position.z === -5 &&
+      Math.abs(openHosts[0]!.snd.volume - 0.85) < 1e-6 &&
+      openHosts[1]!.snd.plays === 1 && openHosts[1]!.snd.delays[0] === 0 &&
+      Math.abs(openHosts[1]!.snd.volume - 0.85 * 0.82) < 1e-6,
+    `open plays=${openHosts.map((h) => h.snd.plays)} delays=${openHosts.map((h) => h.snd.delays)} vols=${openHosts.map((h) => h.snd.volume.toFixed(3))}`,
+  );
+  const closeDelay15 = 0.63 * 1.15 - 0.2;
+  const closeDelay10 = 0.63 * 1.0 - 0.2;
+  check(
+    'close plays at the doorway, delayed so its thud lands on the frame for each swing time',
+    closeHosts.length === 3 &&
+      closeHosts[0]!.snd.plays === 1 && Math.abs(closeHosts[0]!.snd.delays[0]! - closeDelay15) < 0.002 &&
+      closeHosts[0]!.host.position.x === 3 && closeHosts[0]!.host.position.z === -5 &&
+      closeHosts[1]!.snd.plays === 1 && Math.abs(closeHosts[1]!.snd.delays[0]! - closeDelay10) < 0.002,
+    `delays=${closeHosts.map((h) => (h.snd.delays[0] ?? -1).toFixed(3))} expected ${closeDelay15.toFixed(3)} / ${closeDelay10.toFixed(3)}`,
   );
   shipped.dispose();
   hosts.length = 0;

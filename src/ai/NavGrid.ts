@@ -131,6 +131,18 @@ export class NavGrid {
   private readonly height: Float32Array;
   /** Cost multiplier per cell; only meaningful where `height` is finite. */
   private readonly costMult: Float32Array;
+  /**
+   * The static bake, before any dynamic obstacle was carved on top of it.
+   *
+   * `height` is the live grid every query reads; a moving obstacle (a door leaf swinging through its
+   * doorway) is carved into `height` without a rebake, and this snapshot is what lets the next carve
+   * start from the static world again instead of accumulating stale walls where a leaf used to be.
+   */
+  private baseHeight: Float32Array | null = null;
+  /** The live dynamic boxes currently carved into `height` (held by reference — they move). */
+  private dynamicBoxes: readonly AABB[] = [];
+  /** Sorted cell indices the current dynamic boxes removed, for change detection. */
+  private dynamicCells: number[] = [];
   /** Live cost field, written during a search. Not part of the baked data. */
   private readonly gScore: Float32Array;
   private readonly fScore: Float32Array;
@@ -446,6 +458,74 @@ export class NavGrid {
     this.height.set(fresh.height);
     this.costMult.set(fresh.costMult);
     this.droppedCells = fresh.droppedCells;
+    this.baseHeight = this.height.slice();
+    this.dynamicCells = [];
+    // The world the dynamic boxes sit in was just rebuilt; put the live ones back on top of it.
+    this.carveDynamic();
+  }
+
+  // --- Dynamic obstacles --------------------------------------------------
+
+  /**
+   * Fold a set of moving boxes into the grid, on top of the static bake, and say whether any cell
+   * changed walkability.
+   *
+   * A swung-open door leaf is solid to her body but has to stay out of the *static* bake: the doorway
+   * it stands in is the only way through, and the leaf is not there at all while the door is shut.
+   * Treating it as a permanent wall would delete the doorway from her map forever; ignoring it
+   * entirely is what left her walking a straight line through the open leaf and wedging against it
+   * while the grid insisted the way was clear. So it is carved dynamically instead: every query — A*,
+   * `nearestWalkable`, `segmentClear`, `heightAtWorld` — reads `height`, so a path planned after the
+   * carve routes around the leaf through whatever gap the doorway has left.
+   *
+   * The boxes are held by reference, because a swinging leaf writes its new bounds into the same
+   * objects; calling this again after the leaf moved restores the static cells first and then carves
+   * the leaf where it stands now. Same disc-overlap test as the static bake, same `AGENT_RADIUS`, same
+   * 1.9 m headroom band, so a dynamic wall is exactly as wide as a permanent one.
+   */
+  setDynamicObstacles(boxes: readonly AABB[]): boolean {
+    this.dynamicBoxes = boxes;
+    return this.carveDynamic();
+  }
+
+  /** Restore the static heights, then carve the live dynamic boxes. Returns true when cells changed. */
+  private carveDynamic(): boolean {
+    if (!this.baseHeight) this.baseHeight = this.height.slice();
+    this.height.set(this.baseHeight);
+    const cells: number[] = [];
+    const rSq = AGENT_RADIUS * AGENT_RADIUS;
+    for (const ob of this.dynamicBoxes) {
+      const ix0 = Math.max(0, this.ixAt(ob.minX - AGENT_RADIUS));
+      const ix1 = Math.min(this.cols - 1, this.ixAt(ob.maxX + AGENT_RADIUS));
+      const iz0 = Math.max(0, this.izAt(ob.minZ - AGENT_RADIUS));
+      const iz1 = Math.min(this.rows - 1, this.izAt(ob.maxZ + AGENT_RADIUS));
+      for (let iz = iz0; iz <= iz1; iz++) {
+        for (let ix = ix0; ix <= ix1; ix++) {
+          const i = this.index(ix, iz);
+          const y = this.height[i] as number;
+          if (!Number.isFinite(y)) continue;
+          if (ob.maxY <= y + 0.05) continue;
+          if (ob.minY >= y + 1.9) continue;
+          const cx = this.cellX(ix);
+          const cz = this.cellZ(iz);
+          const dx = Math.max(ob.minX - cx, 0, cx - ob.maxX);
+          const dz = Math.max(ob.minZ - cz, 0, cz - ob.maxZ);
+          if (dx * dx + dz * dz < rSq) {
+            this.height[i] = NaN;
+            cells.push(i);
+          }
+        }
+      }
+    }
+    cells.sort((a, b) => a - b);
+    const changed = cells.length !== this.dynamicCells.length || cells.some((c, k) => c !== this.dynamicCells[k]);
+    this.dynamicCells = cells;
+    return changed;
+  }
+
+  /** Walkable cells the live dynamic boxes currently remove. For diagnostics and checks. */
+  dynamicBlockedCount(): number {
+    return this.dynamicCells.length;
   }
 
   // --- Queries ------------------------------------------------------------

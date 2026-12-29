@@ -7,7 +7,7 @@
 | 3 | Stand at X 14 Y 2 Z -15 (HUD readout, spawn = 0 0 0) and crack the hidden door | Upper floor nook | `HIDDEN_DOOR_COORDS`, `HiddenDoor.ts` `canCrack` |
 | 4 | Open the hidden-room wardrobe: diary on the shelf, Father's Key in the lower drawer that slides out (mother's skeleton already there) | Hidden room | `hidden.book`, `hidden.key` |
 | 5 | Read the diary (who you are, why she wants you, mother, what to do) | | `hidden.book` |
-| 6 | Enter code 2709 on the digital lock beside the basement paper screen, slide it (lock sits north of the open leaf's travel so sliding never hides it — see note below) | Basement west wall, `RITUAL_KEYPAD` (`x -21.805, z 4.10`) | `SCREEN_CODE`, `RITUAL_KEYPAD`, `basement.screen-lock`, `RitualDoors.canOpen` |
+| 6 | Enter code 1011 on the digital lock beside the basement paper screen, slide it (lock sits north of the open leaf's travel so sliding never hides it — see note below) | Basement west wall, `RITUAL_KEYPAD` (`x -21.805, z 4.10`) | `SCREEN_CODE`, `RITUAL_KEYPAD`, `basement.screen-lock`, `RitualDoors.canOpen` |
 | 7 | Open the coffin, take the Coffin Key | Ritual room | `coffin.lid`, `coffin.key` |
 | 8 | Throw the lantern, coffin burns | | `coffin.burn`, `CoffinBurn.ts` |
 | 9 | Phone flashlight (cold steady light), go to the main door, turn the 3 locks | Main hall | `finishBurn`, `gate.lock0..2` |
@@ -31,7 +31,7 @@ The player wakes in the store room (x 3..9, z 12.2..17.2); `SPAWN` is (6, 15). H
 - **Lady's default spawn moved out of the coffin/ritual room into her own room** — the **black magic room (`BLACK`)**. Shared constant **`DAAYAN_SPAWN`** in `HouseRooms.ts` (`x -15.6, y BASE_Y, z 10.0, yaw 3.02`) drives both the `daayan.glb` model row (`ModelProps.ts`) and `DaayanAI` `start` (`HouseScene.ts`), so the mesh and brain start together. Open floor north-east of the hospital gurney (~1.15 m clear of its collider corner, ~1.07 m off east wall, ~3.4 m inside `BLACK_DOOR` lane), facing her doorway.
 - **Post-catch `resetToStart()` also returns her to `DAAYAN_SPAWN`** (her room), not the coffin room. `NoiseSystem`'s pre-model fallback position also uses `DAAYAN_SPAWN`.
 - **Wake/roam is no longer gated on `ritualOpen`:** HouseScene no longer passes `canRoam: () => ritualOpen`. She keeps `wakeOnTrigger: true` (sleeps in her room until first noise / noise-bar max, then wakes), and her room's `BLACK_DOOR` doorway is open from the start so she walks out into the basement and patrols the house.
-- **Coffin/ritual room stays CLOSED until the digital lock unlocks it:** HouseScene's `noise:alert` auto-opener (`ritualScreen.open('Somewhere below…')`) was **removed**. A maxed noise bar now only wakes/aims the lady toward the noise — it never unlocks or slides the ritual screen. Locked screen prompt is `'The screen is locked'`; player tap refuses until `SCREEN_CODE` (`2709`) is entered on `basement.screen-lock` (`screenUnlocked = true`), after which `Slide the screen aside` opens it. The lady also cannot open it herself (ritual screen is not an `NpcDoor` and its blocker is solid to her body).
+- **Coffin/ritual room stays CLOSED until the digital lock unlocks it:** HouseScene's `noise:alert` auto-opener (`ritualScreen.open('Somewhere below…')`) was **removed**. A maxed noise bar now only wakes/aims the lady toward the noise — it never unlocks or slides the ritual screen. Locked screen prompt is `'The screen is locked'`; player tap refuses until `SCREEN_CODE` (`1011`) is entered on `basement.screen-lock` (`screenUnlocked = true`), after which `Slide the screen aside` opens it. The lady also cannot open it herself (ritual screen is not an `NpcDoor` and its blocker is solid to her body).
 
 ## Digital lock position vs sliding screen (2026-12-28)
 
@@ -46,7 +46,7 @@ Plain brown procedural `makeCasing` frames were removed from ordinary doorway/ar
 ### Which doors lock
 - **8 room leaves** (`door-bedroom`, `door-living`, `door-back-w`, `door-back-e`, `door-kitchen`, `door-pooja`, `door-store`, `door-cellar`) now swing and lock. Each starts at its **exact original ajar pose with no blocker**, so free movement/navigation before the player touches a door is unchanged.
 - The **2 upper swinging doors** (`upper.door` and `upper.inner-door`) also lock; they keep their original initial closed state.
-- **Never lockable / never pounded:** the ritual screen (code 2709), the hidden coordinate door, the main gate, and doorless openings. `door-basement` at the bottom of the stair also stays fixed ajar: its 2.0 m opening is twice the 1.01 m leaf, so closing it would either look wrong or leave an invisible gap.
+- **Never lockable / never pounded:** the ritual screen (code 1011), the hidden coordinate door, the main gate, and doorless openings. `door-basement` at the bottom of the stair also stays fixed ajar: its 2.0 m opening is twice the 1.01 m leaf, so closing it would either look wrong or leave an invisible gap.
 
 ### Player controls
 - **E / INTERACT** on the door: close when open, open when unlocked and shut, or unlock the bolt when locked. On a locked door E unlocks first; press E again to swing it open.

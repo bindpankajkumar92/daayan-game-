@@ -11,25 +11,24 @@
  *   2. **No desk props materialize out of nowhere.** No wooden table slab, no inkwell, no loose pen
  *      lying beside it. Instead the player's own bare **right hand** holds the book / crumpled paper /
  *      sticky note up in front of the player's **live room** (lantern left hand still visible at bottom
- *      left). The right hand (`right-hand-hold.glb`, `tools/build-right-hand.py`) is the player's own
- *      photogrammetry fist scan (`fist-left.glb`) mirrored into a right fist so skin and curl match the
- *      lantern hand exactly — local origin is the grip-tunnel centre, curled fingers wrap the right
- *      edge from behind and thumb lies on the front margin, wrist exiting bottom-right. It is parented
- *      to the held group so hand and paper lift, scale and sway together, and sits on a text-free outer
- *      right margin (text margins widened to keep every letter clear).
+ *      left). The right hand (`right-hand-hold.glb`, built by `tools/build-right-hand-pinch.py` from
+ *      `glb files/hand_pinch_pose_textured.glb`) is in a natural pinch pose — local origin is the
+ *      pinch-grip point, thumb rests on the front margin and curled fingers support the back, forearm
+ *      exiting bottom-right. Its embedded warm-tan skin texture is shaded with the same matte Lambert
+ *      skin model as `HeldLantern` so it matches the main left hand. It is parented to the held group
+ *      so hand and paper lift, scale and sway together, and sits on a text-free outer right margin.
  *
  * What is shown:
  *   - Diary (`inspect: 'book'`): the 3D leather diary built in Blender (tools/build-inspect-props.py)
  *     opens in the player's hands onto aged laid-paper pages whose texture itself carries the
- *     handwritten ink (bundled Caveat font, SIL OFL), with a small cursive heading on page 1 and page
- *     numbers. Pages turn with a curved two-sided sheet (left/right page tap, ‹ › buttons, swipe, or
+ *     handwritten ink (bundled Caveat font, SIL OFL), with page numbers. Pages turn with a curved
+ *     two-sided sheet (left/right page tap, ‹ › buttons, swipe, or
  *     ArrowLeft/ArrowRight); every page is already written on both sides.
  *   - Father's note / pinned paper (`inspect: 'paper'`): the crumpled torn geometry of note-father.glb,
  *     re-projected with clean planar UVs so handwriting sits on the paper's real 3D creases instead of
  *     the asset's baked gibberish scribbles.
  *   - Coordinate note (`inspect: 'coords'`): the yellow sticky note already carrying the X/Y/Z
- *     coordinates in blue ballpoint ink (bundled Kalam lettering), underlined by hand, with
- *     "wall opens here" beneath — the caption the world prop's own texture carries (make-note-tex.py).
+ *     coordinates in blue ballpoint ink (bundled Kalam lettering), underlined by hand.
  *
  * Clues that are *described* rather than read off a page (photographs, plaster tally marks) do not set
  * `NoteDoc.inspect` and keep NoteOverlay's card.
@@ -562,17 +561,17 @@ function buildDiaryPages(doc: NoteDoc, measure: CanvasRenderingContext2D): PageL
   const minTextW = DIARY_W - GUTTER_M - OUTER_M; // identical span on left and right pages
   const visual = wrapAllParagraphs(measure, paragraphs, font, minTextW, DIARY_INDENT);
   const bottomLimit = DIARY_H - 132;
-  const topBaseFor = (pageIdx: number): number => (pageIdx === 0 ? 216 : 152);
+  const topBaseFor = (): number => 152;
 
   const chunks: TextLine[][] = [];
   let cur: TextLine[] = [];
-  let y = topBaseFor(0);
+  let y = topBaseFor();
   for (const tl of visual) {
     if (cur.length > 0 && y > bottomLimit) {
       while (cur.length > 0 && cur[cur.length - 1]?.text === '') cur.pop();
       chunks.push(cur);
       cur = [];
-      y = topBaseFor(chunks.length);
+      y = topBaseFor();
     }
     cur.push(tl);
     y += tl.text === '' ? DIARY_LINE_H * 0.56 : DIARY_LINE_H + (tl.paraEnd ? DIARY_LINE_H * 0.24 : 0);
@@ -587,23 +586,7 @@ function buildDiaryPages(doc: NoteDoc, measure: CanvasRenderingContext2D): PageL
     const leftMargin = side === 'left' ? OUTER_M : GUTTER_M;
     const ops: InkOp[] = [];
 
-    if (pageIdx === 0) {
-      const headerFont = '600 50px Caveat, cursive';
-      ops.push({
-        kind: 'word', ch: localize(doc.title), font: headerFont, color: 'rgba(76, 54, 36, 0.68)',
-        x: leftMargin + 4, y: 104, rot: -0.012, lineWidth: 0, pts: [],
-      });
-      ops.push({
-        kind: 'stroke', ch: '', font: '', color: 'rgba(76, 54, 36, 0.5)',
-        x: 0, y: 0, rot: 0, lineWidth: 2.2,
-        pts: Array.from({ length: 19 }, (_, i) => {
-          const t = i / 18;
-          return new Vector2(leftMargin + 4 + 220 * t, 124 + Math.sin(t * Math.PI * 2.2) * 2.2 - t * 3);
-        }),
-      });
-    }
-
-    let yy = topBaseFor(pageIdx);
+    let yy = topBaseFor();
     for (const tl of lines) {
       if (tl.text === '') {
         yy += DIARY_LINE_H * 0.56;
@@ -695,15 +678,6 @@ function buildCoordsLayout(doc: NoteDoc, measure: CanvasRenderingContext2D): Pag
       const t = i / 28;
       return new Vector2(ux0 + (ux1 - ux0) * t, uy + Math.sin(t * Math.PI * 2.4) * 3.4 - Math.sin(t * Math.PI) * 5);
     }),
-  });
-
-  // "wall opens here" caption — already on the world post-it texture (make-note-tex.py).
-  const capFontPx = 64;
-  const capY = Math.min(STICKY_H - 82, uy + 140);
-  const capFont = `400 ${capFontPx}px Kalam, cursive`;
-  ops.push({
-    kind: 'word', ch: localize('wall opens here'), font: capFont, color: 'rgba(30, 52, 128, 0.84)',
-    x: ux0 + 4, y: capY, rot: -0.03, lineWidth: 0, pts: [],
   });
 
   return { id: layoutCounter++, index: 0, w: STICKY_W, h: STICKY_H, ops, pageNumber: 0 };
@@ -1198,24 +1172,42 @@ export class PhysicalInspectOverlay {
     this.turnSheet = turnSheet;
     this.diarySet.add(turnSheet.group);
 
-    // Bare right hand (thumb-pad origin at local (0,0,0), fingers behind at local z < 0). Reparented
-    // onto whichever object is being held so hand and paper move as one unit.
+    // Bare right hand in pinch pose (pinch origin at local (0,0,0), thumb on +Z front, fingers behind
+    // at local z < 0, forearm exiting down-right). Reparented onto whichever object is being held so
+    // hand and paper move as one unit.
     const handMesh = collectMeshes(handGltf.scene)[0];
     if (!handMesh) throw new Error('right-hand-hold.glb has no mesh');
-    // Same matte Lambert skin model HeldLantern uses on the left lantern fist, so the right hand
-    // does not read as a bright plastic mannequin beside it (color, roughness & shading family match).
+    const handSrcMat = Array.isArray(handMesh.material) ? handMesh.material[0] : handMesh.material;
+    const embeddedSkinMap =
+      handSrcMat && 'map' in handSrcMat ? (handSrcMat as MeshStandardMaterial).map : null;
+    if (embeddedSkinMap) {
+      embeddedSkinMap.colorSpace = SRGBColorSpace;
+      embeddedSkinMap.needsUpdate = true;
+      this.ownedTextures.push(embeddedSkinMap);
+    }
+    // Same matte Lambert skin model HeldLantern uses on the left lantern fist, with linear RGB tint
+    // calibrated against the warm inspect scene lights (1.7 key + warm ambient) so the on-screen
+    // skin tone and brightness match the main left hand behind the vignette (mid ~rgb(58,34,26),
+    // lit ~rgb(93,56,40)). Base hue stays in the embedded #d69c80 skin texture.
+    const skinTint = new Color().setRGB(0.147, 0.225, 0.403);
     const skinMat = new MeshLambertMaterial({
-      color: new Color(0xd69c80).multiplyScalar(0.3),
-      emissive: new Color(0x3a1e12),
+      map: embeddedSkinMap ?? undefined,
+      color: embeddedSkinMap ? skinTint : new Color(0xd69c80).multiply(skinTint),
+      emissive: new Color(0x2a211e),
       emissiveIntensity: 0.08,
     });
     this.ownedMaterials.push(skinMat);
     // Meshopt quantization moves dequantization scale/offset onto the node transform, so bake that
-    // node matrix into a cloned geometry before using our own meter-space placement.
-    handMesh.updateMatrix();
+    // world matrix into a cloned geometry before using our own meter-space placement.
+    handGltf.scene.updateMatrixWorld(true);
     const handGeo = handMesh.geometry.clone();
-    handGeo.applyMatrix4(handMesh.matrix);
+    handGeo.applyMatrix4(handMesh.matrixWorld);
     handMesh.geometry.dispose();
+    if (Array.isArray(handMesh.material)) {
+      for (const m of handMesh.material) m.dispose();
+    } else if (handMesh.material) {
+      handMesh.material.dispose();
+    }
     const rightHand = new Mesh(handGeo, skinMat);
     rightHand.name = 'InspectRightHand';
     // Cast shadow onto the paper/pages, but do not receive self-shadow (avoids shadow-acne speckles).
@@ -1289,6 +1281,12 @@ export class PhysicalInspectOverlay {
     this.turn = null;
     this.leftSlot = null;
     this.rightSlot = null;
+    // Detach the right hand before measuring any object's Box3, so subsequent opens never include
+    // the extended forearm in camFitBox or zCenter calculations.
+    if (this.rightHand) {
+      this.rightHand.removeFromParent();
+      this.rightHand.visible = false;
+    }
 
     this.diarySet.visible = false;
     this.paperSet.visible = false;
@@ -1393,17 +1391,17 @@ export class PhysicalInspectOverlay {
 
     if (this.turnSheet) this.turnSheet.group.visible = false;
 
-    // Seat the right fist on the outer right edge of the object: tunnel origin at (tx, ty), thumb on
-    // the front margin and curled fingers wrapping behind, wrist exiting bottom-right of the screen.
+    // Seat the right pinch hand on the outer right edge of the object: pinch origin at (tx, ty), thumb
+    // on the front margin and curled fingers supporting behind, forearm exiting bottom-right.
     if (this.heldGroup) {
       if (this.kind === 'book' && this.pageRightMesh) {
-        this.placeRightHandOn(this.heldGroup, this.pageRightMesh, 0.162, -0.035, 0.95, 0.04, 0.012, 0.14);
+        this.placeRightHandOn(this.heldGroup, this.pageRightMesh, 0.160, -0.068, 0.265, 0.14, 0.012, 0.148);
       } else if (this.kind === 'paper') {
         const pm = collectMeshes(this.paperSet).find((m) => m.material === this.paperFrontMat);
-        if (pm) this.placeRightHandOn(this.heldGroup, pm, 0.098, -0.018, 0.92, 0.04, 0.005, 0.098);
+        if (pm) this.placeRightHandOn(this.heldGroup, pm, 0.114, -0.022, 0.23, 0.02, 0.004, 0.105);
       } else {
         const sm = collectMeshes(this.stickySet).find((m) => m.material === this.stickyMat);
-        if (sm) this.placeRightHandOn(this.heldGroup, sm, 0.066, -0.01, 0.84, 0.06, 0.005, 0.066);
+        if (sm) this.placeRightHandOn(this.heldGroup, sm, 0.076, -0.018, 0.205, 0.03, 0.004, 0.068);
       }
     }
 
@@ -1819,7 +1817,10 @@ export class PhysicalInspectOverlay {
     this.leftSlot = null;
     this.rightSlot = null;
     if (this.turnSheet) this.turnSheet.group.visible = false;
-    if (this.rightHand) this.rightHand.visible = false;
+    if (this.rightHand) {
+      this.rightHand.removeFromParent();
+      this.rightHand.visible = false;
+    }
     if (this.leftHalf) this.leftHalf.rotation.y = 0;
     if (this.heldGroup) {
       this.heldGroup.scale.setScalar(1);

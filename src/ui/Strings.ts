@@ -118,7 +118,6 @@ const HINGLISH = new Map<string, string>([
   ['PULL MAIN LEVER', 'MAIN LEVER KHINCHO'],
   ['A hard snap, and the breakers fall back.', 'Zor se jhatka lagta hai, aur saare breaker wapas gir jaate hain.'],
   ['Tap outside to put it back', 'Wapas rakhne ke liye bahar tap karo'],
-  ['wall opens here', 'deewar yahan khulti hai'],
   ['Tap a page to turn it · tap outside to put back', 'Page palatne ke liye page pe, rakhne ke liye bahar tap karo'],
   ['A strongbox', 'Ek mazboot sandook'],
   ['Four figures on a brass dial', 'Peetal ke dial par chaar ank'],

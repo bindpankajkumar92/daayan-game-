@@ -90,6 +90,19 @@ export interface ModelPlacement {
    * that becomes the vertical, and the y a row is given seats the lowest part of that.
    */
   pitch?: number;
+  /**
+   * Radians about the model's own facing axis (its local +z), applied with `yaw` and `pitch` and before
+   * measuring, for art that arrives standing upright but turned about the axis it faces.
+   *
+   * The wall clock is the case and the only one: its dial is authored 90 degrees clockwise (12 at +x),
+   * so hung with `yaw` alone it reads on its side, and no yaw can fix a rotation about the axis the
+   * clock faces along. A quarter turn (+pi/2) brings 12 to +y.
+   *
+   * Euler order is three's default 'XYZ', i.e. R = Rx * Ry * Rz, so with `pitch` 0 this is
+   * Ry(yaw) * Rz(roll): the roll happens first in the model's own frame and the yaw then turns the
+   * rolled model to its wall. Uniform-fit rows only — fitToBox sets its own yaw and never reads this.
+   */
+  roll?: number;
   /** Stand on top of an earlier entry's box rather than on the floor. */
   on?: string;
   /** Block the player. Furniture yes; characters and small dressing no. */
@@ -1587,6 +1600,30 @@ export const MODEL_PLACEMENTS: ModelPlacement[] = [
   // is the brightest imported map in the house, and the whole point of it here is that it is brighter than
   // the room it is in. maxEyeY matches the gurney's: the storey cull has to hide it from the ground floor.
   { name: 'wall-horror.glb', height: 4.0, x: -16.66, y: BASE_Y + 0.01, z: 10.86, maxEyeY: -0.2 },
+  // The wall clock, above that panel on the north wall. The one stretch of the room the player faces
+  // walking in from BLACK_DOOR and that nothing else uses: the model's own north doorway opens
+  // x -15.8 .. -14.75 up to y -1.17 (sealed by BLACK behind it, which is the bricked-up panel on the
+  // right of the horror wall), and the horror panel stops at y -1.54, so the band above it is 1.35 m of
+  // bare paper with the clock hung in its lower half.
+  //
+  // 0.34 m — a 13-inch kitchen clock, readable from the doorway 4 m away under the lantern and in
+  // proportion to the 4 m panel below. `height` is the longest axis, so that is the dial's diameter and
+  // the case comes out 2.66 cm deep (the file is 0.1838 x 0.1838 x 0.0144).
+  //
+  // Measured against the model, not HouseRooms: BLACK's shell walls stand behind the imported room's
+  // and the north wall the renderer draws is the model's own — a flat plane at z = 10.868 over the whole
+  // footprint, ray-cast on the live scene at twenty-one points across it. Facing south (yaw pi) the case
+  // centres its 2.66 cm depth on z, so z 10.858 puts its back 3 mm inside that plane and its rim 2.3 cm
+  // proud: no gap behind the case, and the rim edge buried rather than floating.
+  //
+  // `y` is the clock's *bottom* — fitToHeight seats the box's min y on it — so BASE_Y + 1.70 puts the
+  // bottom 0.24 m above the panel top at 1.46 m, the dial's centre 1.87 m above the floor and 0.77 m of
+  // paper under the ceiling at -0.19.
+  //
+  // `roll` is not cosmetic: the file's dial is authored turned 90 degrees clockwise (12 at +x), so with
+  // yaw alone the clock reads on its side. A quarter turn about its own facing axis brings 12 to +y.
+  // maxEyeY matches the room's other rows, so the clock is culled while the player is on the ground floor.
+  { name: 'clock-wall.glb', height: 0.34, x: -16.66, y: BASE_Y + 1.7, z: 10.858, yaw: Math.PI, roll: Math.PI / 2, maxEyeY: -0.2 },
 
   // --- Ritual room (altar at x = -26.8, z = 2.3) ---
   // Its three runs, faced. The fourth side is the basement's west wall carrying RITUAL_DOOR, already
@@ -2831,6 +2868,9 @@ export function installModels(
           if (p.yaw !== undefined) root.rotation.y = p.yaw;
           // After yaw, and both before the fit, which measures the box the two of them leave.
           if (p.pitch !== undefined) root.rotation.x = p.pitch;
+          // About the model's own facing axis, so it turns the clock face in its case rather than tilting
+          // it off the wall. See ModelPlacement.roll.
+          if (p.roll !== undefined) root.rotation.z = p.roll;
           box = fitToHeight(root, p.height, p.x, floor, p.z);
         }
         tops.set(id, floor + box.height);

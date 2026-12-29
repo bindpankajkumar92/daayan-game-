@@ -33,7 +33,7 @@ import { StateMachine, type AIContext, type DaayanState, type TransitionReason }
 import { buildStates } from './States';
 import { Locomotion, profileFor } from './Locomotion';
 import { moveBody } from './BodyCollision';
-import { isShut, type NpcDoor } from '@/game/DoorPieces';
+import { doorPieceKind, isShut, type NpcDoor } from '@/game/DoorPieces';
 import { DoorPounding, type DoorPoundingSignal } from './DoorPounding';
 import { SwordDoorGuard } from './SwordDoorGuard';
 import { DaayanDebug, type DebugInfo } from './Debug';
@@ -164,6 +164,22 @@ const DOOR_BREACH_ABORT_RANGE = 2.5;
 const STUCK_WINDOW = 1.0;
 /** Below this average speed, over a whole window, she counts as wedged rather than slow. */
 const STUCK_MIN_RATE = 0.25;
+
+/**
+ * How often the live swung-door leaves are folded into her nav grid, in seconds.
+ *
+ * A leaf only moves while a door is opening or closing (~1.1–1.2 s), and its boxes are written by the
+ * door's own tween; ten refreshes a second keeps the grid within a few centimetres of where the wood
+ * actually is without paying for a carve on frames where nothing moved (an unchanged box signature
+ * returns before the grid is touched at all).
+ */
+const DYNAMIC_NAV_INTERVAL = 0.1;
+
+/** How far the side-step of a stuck recovery reaches, and for how long it may redirect her, in metres / s. */
+const DETOUR_DISTANCES = [0.9, 1.4, 1.9] as const;
+const DETOUR_TIMEOUT = 4.0;
+/** Closer than this to the side-step point counts as having reached it. */
+const DETOUR_REACHED = 0.5;
 
 /**
  * Longest interval a single far-tier tick may integrate, in seconds.
@@ -305,6 +321,14 @@ export class DaayanAI {
   private stuckMoved = 0;
   private lastPosition: Vec3;
   private stuck = false;
+  /** Consecutive stuck windows, so the second one escalates from re-planning to a side-step. */
+  private stuckStreak = 0;
+  /** Temporary side-step waypoint that pulls her off whatever keeps wedging her — see `pickDetourPoint`. */
+  private detour: { x: number; y: number; z: number; until: number } | null = null;
+
+  /** Throttle and last-seen signature for folding live door leaves into the nav grid. */
+  private sinceDynamic = 0;
+  private dynamicSig = '';
 
   /** Previous remembered velocity, so a reversal can be detected for prediction damping (§12). */
   private prevVelocity: Vec3 | null = null;
@@ -568,6 +592,8 @@ export class DaayanAI {
     this.stuckWindow = 0;
     this.stuckMoved = 0;
     this.stuck = false;
+    this.stuckStreak = 0;
+    this.detour = null;
     this.lastPosition = v(this.deps.start.position.x, this.deps.start.position.y, this.deps.start.position.z);
 
     // `force` rather than `request`: every state must yield, including STUNNED, which otherwise
@@ -893,6 +919,16 @@ export class DaayanAI {
     return this.loco.eye();
   }
 
+  /** Current gaze pitch in radians, positive up. Exposed for checks that pin the SEARCH gaze fix. */
+  getLookPitch(): number {
+    return this.loco.state.lookPitch;
+  }
+
+  /** How many walkable cells the live dynamic obstacles (open leaves, sealed blocks) currently remove. */
+  dynamicBlockedCells(): number {
+    return this.grid.dynamicBlockedCount();
+  }
+
   /**
    * Emit `game:caught` when she lands an attack (§18), exactly once per catch.
    *
@@ -1017,6 +1053,13 @@ export class DaayanAI {
       return;
     }
 
+    // --- Live obstacles: swung door leaves are solid to her body, so fold them into her map. ---
+    // Done before the LOD split so it runs on every tick, including the far tier's skipped frames: a
+    // door the player closes behind her must stop being a wall for her map the moment it swings, even
+    // when she is too far away for perception to matter. Throttled and signature-checked inside.
+    this.sinceDynamic += dt;
+    this.refreshDynamicObstacles();
+
     const far = playerDistSq > this.cfg.aiLodDistance ** 2;
     /**
      * Seconds of world time this tick is responsible for.
@@ -1122,13 +1165,29 @@ export class DaayanAI {
     // happened to be within `aiLodDistance`, and otherwise stand frozen wherever she was — which is
     // why she never patrolled the house and never came when the noise bar filled, both reported from
     // play. The tier still pays for itself: `farRepathHz` is 1, against 6 while chasing.
-    this.updatePath(step, directive.destination, far ? this.cfg.farRepathHz : null);
+    //
+    // A stuck recovery's side-step temporarily replaces the goal: it pulls her off the obstacle she
+    // keeps wedging against, and once she has stepped clear the real goal is re-planned from there.
+    let destination = directive.destination;
+    if (this.detour) {
+      const d = this.detour;
+      const reached = Math.hypot(d.x - this.loco.state.position.x, d.z - this.loco.state.position.z) < DETOUR_REACHED;
+      if (reached || this.now >= d.until) {
+        // Off the wedge: re-plan the real goal from here on the very next tick.
+        this.detour = null;
+        this.sinceRepath = Infinity;
+      } else {
+        destination = v(d.x, d.y, d.z);
+      }
+    }
+    this.updatePath(step, destination, far ? this.cfg.farRepathHz : null);
 
 
     // --- Doors and movement. ---
     // Unlocked shut doors still swing ahead of her. A player-locked door that her route needs through
     // starts a pounding assault instead: she plants her feet at the leaf, faces it, delivers 5–6 heavy
     // blows with creepy vocal cues, and only then forces it open. `step` is world time actually integrated.
+    // `stepDoors` still reads the real directive goal: a side-step is not a reason to assault a door.
     const profile = profileFor(this.cfg, pursuingBed || pursuingWardrobe ? 'CHASE' : this.fsm.current);
     const pounding = this.stepDoors(step, directive.destination);
     if (pounding) {
@@ -1200,6 +1259,59 @@ export class DaayanAI {
    */
   registerDoor(door: NpcDoor): void {
     if (!this.npcDoors.includes(door)) this.npcDoors.push(door);
+  }
+
+  /**
+   * Fold the boxes that are solid to her body *right now* into the nav grid, without a rebake.
+   *
+   * Two kinds of door piece are deliberately absent from the static bake and belong here instead:
+   *
+   *   - **`npc-leaf`** — the live slab of a door standing open or mid-swing. It is solid to her body,
+   *     and the static bake skips every door piece so the doorway stays on her map. Left out of the
+   *     grid it is invisible to A*, so the route runs straight through the open leaf and she walks
+   *     into the wood and wedges there (the reported "stuck at a door in SEARCH"). Carved on top of
+   *     the bake, the leaf is a wall of the same width as any other and the path bends around its free
+   *     edge through the gap the doorway has left.
+   *   - **`block` of a door she cannot open** — the ritual screen, the hidden door, the main gate. They
+   *     are not registered as `NpcDoor`s, so nothing will ever swing them for her; a grid that treats
+   *     them as passable sends her to walk into a sealed screen forever (a search point can land in
+   *     the room behind one). Registered doors' blocks stay out of the grid on purpose: those doorways
+   *     are how she reaches the room behind, and she opens or batters the door when she gets there.
+   *
+   * Called every tick; the work is gated on a throttle and on a signature of the boxes' bounds, so an
+   * idle house costs one string compare and a moving door re-carves at most ten times a second.
+   */
+  private refreshDynamicObstacles(force = false): void {
+    if (!force && this.sinceDynamic < DYNAMIC_NAV_INTERVAL) return;
+    this.sinceDynamic = 0;
+
+    const registered = new Set<AABB>();
+    for (const d of this.npcDoors) registered.add(d.block);
+
+    const boxes: AABB[] = [];
+    let sig = '';
+    for (const b of this.worldBoxes()) {
+      const kind = doorPieceKind(b);
+      if (kind === 'npc-leaf') {
+        // A parked leaf (shut door) sits at y -60: nothing to carve.
+        if (b.maxY < -1) continue;
+      } else if (kind === 'block') {
+        if (registered.has(b)) continue;
+        // A parked block (the screen has been slid open, the hidden door cracked) is gone.
+        if (b.maxY < -1) continue;
+      } else {
+        continue;
+      }
+      boxes.push(b);
+      sig += `${b.minX.toFixed(2)},${b.maxX.toFixed(2)},${b.minZ.toFixed(2)},${b.maxZ.toFixed(2)};`;
+    }
+    if (sig === this.dynamicSig) return;
+    this.dynamicSig = sig;
+    if (this.grid.setDynamicObstacles(boxes)) {
+      // A leaf just moved into or out of her route: the plan she holds was made on the old map, so
+      // re-plan before the next step rather than waiting out the repath throttle.
+      this.sinceRepath = Infinity;
+    }
   }
 
   /**
@@ -1397,6 +1509,7 @@ export class DaayanAI {
     this.stuckWindow = 0;
     this.stuckMoved = 0;
     this.stuck = false;
+    this.stuckStreak = 0;
   }
 
   /** Run one perception sample and fold the results into memory. */
@@ -1672,10 +1785,36 @@ export class DaayanAI {
     // slowest walking speed is an order of magnitude more than that.
     if (this.stuckMoved / this.stuckWindow < STUCK_MIN_RATE) {
       this.stuck = true;
-      // §28 recovery. Re-path first — the usual cause is a target that resolved just inside geometry —
-      // and only fall back to "nearest valid waypoint" if that also fails.
+      this.stuckStreak++;
+      // §28 recovery, in escalating order:
+      //
+      // 1. Re-read the live obstacles first. The usual cause is a door leaf that moved into the route
+      //    after it was planned — a door swung open across the doorway, or a leaf she opened herself —
+      //    so the grid is refreshed *now* rather than on the next 0.1 s tick, and the route re-planned
+      //    on the map as it actually is. That alone turns the straight line through the leaf into a
+      //    bent path around its free edge.
+      // 2. If the grid changed nothing (the obstacle is something the map does not model, or the
+      //    wedge is in a gap narrower than a cell) or this is a second stuck window in a row, re-planning
+      //    returns the same route and she would wedge again. Then she steps off the line instead: a
+      //    temporary side-step waypoint, clear of the wedge, from which the real goal is re-planned.
+      // 3. Only when even that is impossible does she give up on the route: nearest patrol waypoint, or
+      //    back to patrolling if there is none.
+      this.sinceDynamic = Infinity;
+      this.refreshDynamicObstacles(true);
       if (this.pathTarget) this.repath(this.pathTarget);
-      if (this.pathFailed) {
+
+      if (this.stuckStreak >= 2) {
+        const side = this.pickDetourPoint(this.pathTarget ?? this.ctx.memoryPosition);
+        if (side) {
+          this.detour = { x: side.x, y: side.y, z: side.z, until: this.now + DETOUR_TIMEOUT };
+          this.path = [side];
+          this.pathIndex = 0;
+          this.pathFailed = false;
+          this.sinceRepath = Infinity;
+        }
+      }
+
+      if (this.pathFailed && !this.detour) {
         const near = this.patrol.nearest(st.position);
         if (near?.nav) {
           const p = this.grid.findPath(v(st.position.x, st.position.y, st.position.z), near.nav, 0);
@@ -1687,9 +1826,50 @@ export class DaayanAI {
       }
     } else {
       this.stuck = false;
+      this.stuckStreak = 0;
     }
     this.stuckWindow = 0;
     this.stuckMoved = 0;
+  }
+
+  /**
+   * Pick a nearby point she can actually walk to in a straight line from where she stands, off the
+   * direction that keeps wedging her — the "alternate route" of §28's stuck recovery.
+   *
+   * Candidate points are swept on a fan either side of the goal direction at three distances. A
+   * candidate only counts when the grid says it is walkable at the spot itself (not merely somewhere
+   * nearby) and the straight segment from her to it is clear on the live grid, so a point on the far
+   * side of the very obstacle she is pressed against is rejected by construction. Among the survivors
+   * the score prefers real progress toward the goal, then a small turn and a short step, which makes
+   * her slide out sideways around the obstacle instead of backing across the room.
+   */
+  private pickDetourPoint(goal: Vec3 | null): NavPoint | null {
+    const p = this.loco.state.position;
+    const from: NavPoint = { x: p.x, y: p.y, z: p.z };
+    const goalYaw = goal ? Math.atan2(goal.x - p.x, goal.z - p.z) : this.loco.state.yaw;
+    const goalDist = goal ? Math.hypot(goal.x - p.x, goal.z - p.z) : 0;
+    const angles = [Math.PI / 3, -Math.PI / 3, Math.PI / 2, -Math.PI / 2, (Math.PI * 2) / 3, -(Math.PI * 2) / 3, Math.PI];
+    let best: NavPoint | null = null;
+    let bestScore = -Infinity;
+    for (const d of DETOUR_DISTANCES) {
+      for (const a of angles) {
+        const yaw = goalYaw + a;
+        const x = p.x + Math.sin(yaw) * d;
+        const z = p.z + Math.cos(yaw) * d;
+        const nav = this.grid.nearestWalkable(x, z, 0.4, p.y);
+        if (!nav) continue;
+        // Must be walkable *here*, not a cell snapped from half a metre away.
+        if (Math.hypot(nav.x - x, nav.z - z) > 0.3) continue;
+        if (!this.grid.segmentClear(from, nav)) continue;
+        const progress = goal ? goalDist - Math.hypot(goal.x - nav.x, goal.z - nav.z) : 0;
+        const score = progress - d * 0.4 - Math.abs(a) * 0.6;
+        if (score > bestScore) {
+          bestScore = score;
+          best = nav;
+        }
+      }
+    }
+    return best;
   }
 
   // --- Model sync --------------------------------------------------------

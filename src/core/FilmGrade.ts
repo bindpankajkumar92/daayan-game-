@@ -80,7 +80,7 @@ void main() {
  * of play is the classic symptom of not doing that.
  */
 const FRAG = /* glsl */ `
-precision mediump float;
+precision highp float;
 varying vec2 vUv;
 uniform float uAspect;
 uniform float uTime;

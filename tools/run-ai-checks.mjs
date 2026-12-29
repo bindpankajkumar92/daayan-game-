@@ -77,6 +77,9 @@ const CHECKS = [
   ['ajar-door', 'ajar-door-check.ts'],
   // Player door locks, real-leaf close/open round-trips, and the 5–6 heavy-blow lady breach.
   ['door-lock', 'door-lock-check.ts'],
+  // Open door leaves are solid to her body, so the grid must carve them and bend the route around;
+  // sealed screens are walls on her map; SEARCH must see a player standing in front of her.
+  ['door-detour', 'door-detour-check.ts'],
   // Sword must never poke through a locked door she is battering, on any side or walk-cycle frame.
   ['sword-door', 'sword-door-check.ts'],
   // Lady defaults to her black-magic room; coffin screen stays closed until digital lock unlocks it.

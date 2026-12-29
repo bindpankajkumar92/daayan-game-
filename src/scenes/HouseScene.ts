@@ -1034,7 +1034,7 @@ export function buildHouseScene(
   };
   // Daayan patrol vocals (random witch cackle / crying) + full-house scream when the coffin ignites.
   const daayanVocals = installDaayanVocals(scene, audio);
-  // Heavy door-pounding SFX (`heavyBang`) is wired in DOOR_LOCK_AUDIO_FILES; other cues stay empty.
+  // Door SFX (`open`, `close`, `heavyBang`) are wired in DOOR_LOCK_AUDIO_FILES; the lock/unlock/creepy/breach cues stay empty.
   const doorLockAudio = installDoorLockAudio(scene, audio, engine.camera.position);
   // Now that there is a listener, the four noise props can be armed. Any of them already placed are
   // impossible — the loader is asynchronous and this line is synchronous with the call above it. They

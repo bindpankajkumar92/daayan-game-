@@ -28,7 +28,7 @@ import type { NoteDoc } from '@/ui/NoteOverlay';
 export const HIDDEN_DOOR_COORDS = { x: 14, y: 2, z: -15 } as const;
 
 /** The basement screen's digital lock. Written on the last page of the father's diary. */
-export const SCREEN_CODE = '2709';
+export const SCREEN_CODE = '1011';
 
 export interface ClueSpec {
   /** Prompt shown when the player is in range and looking at it. */
@@ -153,7 +153,6 @@ export const CLUES: Record<string, ClueSpec> = {
         'If you are reading this, the prediction of that saint was right, and you have really reached here.',
         'Try to find my diary.',
         'Be safe from that woman.',
-        'I left you the way to it in the big almirah on this floor.',
       ],
     },
   },

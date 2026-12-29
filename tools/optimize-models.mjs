@@ -308,6 +308,12 @@ const PLAN = {
   // The digital lock beside the ritual screen: Sketchfab "CC0 - Keypad Door Lock" by plaggy (CC-BY), 1986
   // faces, 4096 maps cut to 1024 in Blender-side prep (scratch/props/build-lock.mjs). Keys face +z.
   'keypad_wall.glb': { out: 'keypad-wall.glb' },
+  /**
+   * The wall clock in the lady's black magic room. 524 triangles on one mesh and one 1024 map, so there is
+   * nothing to simplify — the standard texture pass and meshopt encode are the whole job. Source by Roger
+   * Peterson (Sketchfab, CC-BY-4.0), "Clock for the wall".
+   */
+  'clock_for_the_wall.glb': { out: 'clock-wall.glb' },
 };
 
 /** Triangles across every primitive, so the reduction is reported rather than assumed. */
